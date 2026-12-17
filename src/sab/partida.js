@@ -1,0 +1,789 @@
+// Núcleo da partida de sabotagem: estado e regras, sem gráficos (roda no navegador e no Node).
+// Os bots só decidem para onde ir e o que fazer (bots.js); movimento, visão, ruído, combate,
+// spots, armadilhas, objetos do Operador, reaparecimento e vitória ficam aqui.
+import { REGRAS } from './regras.js';
+import { Navegacao } from './navegacao.js';
+import { iniciarBots, atualizarBots } from './bots.js';
+
+// gerador pseudoaleatório com semente (partidas reproduzíveis)
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const OLHO = 1.6, PEITO = 1.2, CABECA = 1.6;
+// pontos do corpo usados para medir cobertura: [deslocamento lateral, altura]
+const CORPO = [[0, 0.5], [0, 1.0], [0, 1.5], [-1, 1.0], [1, 1.0], [-1, 1.5], [1, 1.5]];
+
+export class Partida {
+  constructor(mapa, dados, { seed = 1, regras = REGRAS, dificuldade = null } = {}) {
+    this.dificuldade = dificuldade; // 'facil' | 'normal' | 'dificil': mira dos bots contra o jogador
+    this.mapa = mapa;
+    this.dados = dados;
+    this.R = regras;
+    this.seed = seed;
+    this.rand = rng(seed);
+    this.nav = new Navegacao(mapa);
+    this.t = 0;
+    this.tick = 0;
+    this.fim = null;              // { vencedor, motivo, t }
+    this.mortes = { atk: 0, def: 0 };
+    this.eventos = [];            // { t, texto, tipo }
+    this.tiros = [];              // para desenhar: { de, ate, acerto, t }
+    this.ruidos = [];             // { x, y, z, raio, time, t }
+    this.inimigos = { atk: new Map(), def: new Map() }; // o que cada time sabe: id -> { x, y, z, t }
+    this.pistas = { atk: [], def: [] };                 // posições suspeitas: { x, y, z, t, motivo }
+    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0 };
+    this.cacheExp = new Map();
+
+    // portas trancadas (entradas da base)
+    this.portas = {};
+    for (const a of dados.areas) if (a.tranca) this.portas[a.id] = { id: a.id, nome: a.nome, tranca: a.tranca, aberta: false };
+
+    // pontos de sabotagem
+    this.spots = dados.spots.map((s) => {
+      const no = this.nav.porSpot.get(s.id);
+      const n = mapa.nos[no];
+      return { ...s, no, x: n.x, y: n.y, z: n.z, estado: 'intacto', progresso: 0, reparo: 0, reparos: 0 };
+    });
+
+    // objetos do Operador (já posicionados)
+    this.objetos = dados.montagens.map((m, i) => {
+      const cfg = this.R.objetos[m.tipo];
+      const o = {
+        id: `o${i}`, ent: 'objeto', tipo: m.tipo, nome: m.nome, time: 'def', vivo: true, hp: cfg.hp,
+        x: m.pos[0], y: m.pos[1], z: m.pos[2], yaw: m.yaw, arco: m.arco ?? 360, controlado: false, olho: m.tipo === 'torreta' ? 1.05 : 0,
+        alvo: null, prontoEm: 0, proxTiro: 0, visiveis: [], vistoUltimo: new Map(),
+      };
+      if (m.tipo === 'drone') {
+        o.y += cfg.altura;
+        o.no = this.nav.maisProximo(m.pos[0], m.pos[1], m.pos[2]);
+        o.caminho = []; o.seg = null; o.vel = cfg.vel / dados.ritmo.andar; o.voa = true;
+      }
+      return o;
+    });
+
+    // armadilhas: os defensores escolhem algumas das posições permitidas
+    const minas = this.#sortear(dados.armadilhas.filter((a) => a.tipo === 'mina'), this.R.armadilhas.minas);
+    const lasers = this.#sortear(dados.armadilhas.filter((a) => a.tipo === 'laser'), this.R.armadilhas.lasers);
+    this.armadilhas = [...minas, ...lasers].map((a, i) => ({ id: `a${i}`, ...a, ativa: true }));
+
+    // agentes
+    this.agentes = [];
+    for (const time of ['atk', 'def']) {
+      this.R.times[time].forEach((papel, k) => {
+        const P = this.R.papeis[papel];
+        this.agentes.push({
+          id: this.agentes.length, ent: 'agente', nome: `${time === 'atk' ? 'A' : 'D'}${k + 1}`, time, papel, k,
+          hpMax: P.hp, hp: P.hp, arma: P.arma, vel: P.vel * this.R.velocidade, vivo: false, reaparecerEm: 0,
+          x: 0, y: 0, z: 0, yaw: 0, no: null, seg: null, caminho: [], destino: null,
+          acao: null, alvo: null, prontoEm: 0, proxTiro: 0, visiveis: [], parado: false, protegidoAte: 0,
+          movendo: false, abates: 0, mortesProprias: 0, entrouPor: null,
+        });
+      });
+    }
+    this.esperas = calcularEsperas(mapa, dados);
+    for (const a of this.agentes) this.#reaparecer(a);
+    iniciarBots(this);
+    this.log('Rodada começou', 'info');
+  }
+
+  log(texto, tipo = 'info') { this.eventos.push({ t: this.t, texto, tipo }); }
+
+  #sortear(lista, n) {
+    const l = [...lista];
+    for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(this.rand() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; }
+    return l.slice(0, n);
+  }
+
+  get vivos() { return this.agentes.filter((a) => a.vivo); }
+
+  // ------------------------------------------------------------------ passo
+  passo() {
+    if (this.fim) return;
+    const dt = this.R.tick;
+    this.t += dt;
+    this.tick++;
+
+    for (const a of this.agentes) if (!a.vivo && this.t >= a.reaparecerEm) this.#reaparecer(a);
+    if (this.tick % 2 === 0) this.#percepcao();
+    atualizarBots(this);
+    for (const a of this.agentes) {
+      a.px = a.x; a.pz = a.z;
+      // velocidade desde o último passo (bots e jogador): usada para o erro contra alvo em movimento
+      a.vx = a.ux == null || !a.vivo ? 0 : (a.x - a.ux) / dt; a.vz = a.uz == null || !a.vivo ? 0 : (a.z - a.uz) / dt;
+      if (Math.hypot(a.vx, a.vz) > 15) { a.vx = 0; a.vz = 0; } // reapareceu (salto)
+      a.ux = a.x; a.uz = a.z;
+      a.spray = Math.max(0, (a.spray ?? 0) - this.R.mira.recuperacao * dt);
+    }
+    for (const o of this.objetos) o.spray = Math.max(0, (o.spray ?? 0) - this.R.mira.recuperacao * dt);
+    for (const a of this.agentes) {
+      if (!a.vivo) continue;
+      if (a.humano) { this.#acao(a, dt); continue; } // quem controla é o jogador: posição e tiros vêm de fora
+      this.#combate(a, dt); this.#acao(a, dt); this.#mover(a, dt);
+    }
+    for (const o of this.objetos) if (o.vivo && o.controlado) { this.#combateObjeto(o); if (o.voa) this.#mover(o, dt); }
+    this.#armadilhas();
+    this.#spots(dt);
+    this.#limpar();
+    this.#vitoria();
+  }
+
+  // ------------------------------------------------------------------ reaparecer
+  #reaparecer(a) {
+    const lista = a.time === 'atk' ? this.nav.reapA : this.nav.reapD;
+    const no = lista[Math.floor(this.rand() * lista.length)];
+    const n = this.mapa.nos[no];
+    Object.assign(a, {
+      vivo: true, hp: a.hpMax, no, seg: null, caminho: [], destino: null, acao: null, alvo: null, visiveis: [],
+      x: n.x, y: n.y, z: n.z, parado: false, protegidoAte: this.t + this.R.protecao, entrouPor: null, tarefa: null,
+      livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0,
+    });
+    a.yaw = Math.atan2(-n.x, -n.z); // olhando para o centro do mapa
+    a.vies = {}; // preferência aleatória por entrada (cada vida escolhe um caminho um pouco diferente)
+    for (const e of this.dados.entradas) a.vies[e.id] = this.rand() * 18;
+  }
+
+  // ------------------------------------------------------------------ movimento pelo grafo
+  // Também serve para o drone (o.voa).
+  custoPara(a) {
+    const tranca = this.dados.ritmo.tranca;
+    const fatorHack = this.R.papeis[a.papel]?.hack ?? 1;
+    return (e) => {
+      let c = e.custo;
+      if (a.time === 'atk') {
+        if (e.tranca && !this.portas[e.area]?.aberta) c += tranca[e.tranca] * (e.tranca === 'hack' ? fatorHack : 1);
+        if (e.entrada) c += a.vies?.[e.entrada] ?? 0;
+      }
+      if (a.voa && e.tipo === 'escada') c *= 0.5;
+      return c;
+    };
+  }
+
+  // vai até um nó do grafo
+  ir(a, destino) {
+    if (destino == null) return false;
+    a.pontoFinal = null;
+    a.manobra = false;
+    if (a.destino === destino && (a.caminho.length || a.seg)) return true;
+    const origem = a.seg?.para ?? a.no;
+    if (origem === destino) { a.destino = destino; a.caminho = []; return true; }
+    const c = this.nav.caminho(origem, destino, this.custoPara(a));
+    if (!c) return false;
+    a.caminho = c;
+    a.destino = destino;
+    return true;
+  }
+
+  // vai até um ponto fora do grafo ({ x, y, z, no }: `no` é um nó de onde se chega em linha reta)
+  irPonto(a, ponto, { manobra = false } = {}) {
+    if (a.pontoFinal === ponto) return true;
+    if (Math.hypot(a.x - ponto.x, a.z - ponto.z) < 0.2 && !a.seg) { a.pontoFinal = null; a.livre = true; a.no = ponto.no; return true; }
+    // perto e em linha reta: vai direto (sem voltar ao grafo)
+    if ((a.livre || a.seg?.livre || manobra) && Math.abs(a.y - ponto.y) < 0.3 && this.mapa.linhaLivre(a.x, a.z, ponto.x, ponto.z, ponto.y)) {
+      this.#segLivre(a, ponto, ponto.no);
+      a.caminho = []; a.destino = null; a.pontoFinal = null; a.manobra = manobra;
+      return true;
+    }
+    if (!this.ir(a, ponto.no)) return false;
+    a.pontoFinal = ponto;
+    a.manobra = manobra;
+    return true;
+  }
+
+  parar(a) { a.caminho = []; a.destino = null; a.pontoFinal = null; a.manobra = false; }
+
+  #comecarAbrir(a, porta) {
+    const base = this.dados.ritmo.tranca[porta.tranca];
+    const fator = porta.tranca === 'hack' ? (this.R.papeis[a.papel].hack ?? 1) : 1;
+    a.acao = { tipo: 'abrir', porta: porta.id, resta: base * fator, total: base * fator };
+    this.#ruido(a, this.R.ruido[porta.tranca === 'hack' ? 'hack' : 'cadeado']);
+    this.pistas.def.push({ x: a.x, y: a.y, z: a.z, t: this.t, motivo: porta.tranca === 'hack' ? 'porta sendo hackeada' : 'cadeado sendo arrombado' });
+    this.log(`${a.nome} começou a ${porta.tranca === 'hack' ? 'hackear' : 'arrombar'}: ${porta.nome}`, 'porta');
+  }
+
+  #segLivre(a, ponto, ancora) {
+    const d = Math.hypot(ponto.x - a.x, ponto.z - a.z);
+    a.seg = { ax: a.x, ay: a.y - (a.voa ? this.R.objetos.drone.altura : 0), az: a.z, bx: ponto.x, by: ponto.y, bz: ponto.z, t: 0, dur: Math.max(0.05, d / (this.dados.ritmo.andar * a.vel)), tipo: 'andar', para: null, livre: true };
+    a.no = ancora;
+    a.livre = false;
+  }
+
+  #mover(a, dt) {
+    a.movendo = false;
+    if (a.acao || (a.parado && !a.manobra)) { this.#posicionar(a); return; }
+    let resta = dt;
+    const nos = this.mapa.nos;
+    while (resta > 1e-6) {
+      if (!a.seg) {
+        // fora do grafo e com destino: volta em linha reta para o nó âncora
+        if (a.livre && (a.caminho.length || a.destino != null || a.pontoFinal)) {
+          const n = nos[a.no];
+          a.seg = { ax: a.x, ay: n.y, az: a.z, bx: n.x, by: n.y, bz: n.z, t: 0, dur: Math.max(0.05, Math.hypot(n.x - a.x, n.z - a.z) / (this.dados.ritmo.andar * a.vel)), tipo: 'andar', para: a.no, livre: true };
+          a.livre = false;
+          continue;
+        }
+        if (!a.caminho.length) {
+          // chegou ao nó de destino de um ponto livre: último trecho em linha reta
+          if (a.pontoFinal && a.no === a.pontoFinal.no && !a.livre) { const p = a.pontoFinal; a.pontoFinal = null; this.#segLivre(a, p, p.no); continue; }
+          break;
+        }
+        const prox = a.caminho[0];
+        const e = this.nav.aresta(a.no, prox);
+        if (!e) { a.caminho = []; break; }
+        const porta = e.tranca && this.portas[e.area];
+        if (porta && !porta.aberta && a.time === 'atk' && !a.voa) { this.#comecarAbrir(a, porta); break; }
+        a.caminho.shift();
+        const p = nos[a.no], q = nos[prox];
+        a.seg = { ax: p.x, ay: p.y, az: p.z, bx: q.x, by: q.y, bz: q.z, t: 0, dur: Math.max(0.05, e.custo / a.vel), tipo: e.tipo, para: prox };
+        if (e.tipo === 'escada' && !a.voa) this.#ruido(a, this.R.ruido.escada);
+      }
+      const s = a.seg;
+      const falta = s.dur - s.t;
+      if (resta < falta) { s.t += resta; resta = 0; }
+      else {
+        s.t = s.dur; resta -= falta; a.seg = null;
+        if (s.para != null) { a.no = s.para; this.#chegou(a); }
+        else { a.livre = true; a.manobra = false; a.x = s.bx; a.z = s.bz; }
+      }
+      a.movendo = true;
+    }
+    this.#posicionar(a);
+  }
+
+  #posicionar(a) {
+    const alt = a.voa ? this.R.objetos.drone.altura : 0;
+    const s = a.seg;
+    if (s) {
+      const k = s.t / s.dur;
+      a.x = s.ax + (s.bx - s.ax) * k; a.y = s.ay + (s.by - s.ay) * k + alt; a.z = s.az + (s.bz - s.az) * k;
+      if (!a.alvo && (Math.abs(s.bx - s.ax) + Math.abs(s.bz - s.az) > 0.01)) a.yaw = Math.atan2(-(s.bx - s.ax), -(s.bz - s.az));
+    } else if (a.livre) {
+      a.y = this.mapa.nos[a.no].y + alt;
+      if (!a.alvo && a.olhar != null) a.yaw = a.olhar; // em espera: olha para onde vigia
+    } else if (a.no != null) {
+      const n = this.mapa.nos[a.no];
+      a.x = n.x; a.y = n.y + alt; a.z = n.z;
+      if (!a.alvo && a.olhar != null && !a.caminho.length) a.yaw = a.olhar;
+    }
+  }
+
+  #chegou(a) {
+    const n = this.mapa.nos[a.no];
+    if (n.entrada && a.time === 'atk' && !a.voa && !a.entrouPor) {
+      a.entrouPor = n.entrada;
+      this.stats.entradas[n.entrada] = (this.stats.entradas[n.entrada] ?? 0) + 1;
+    }
+  }
+
+  // ------------------------------------------------------------------ ações (abrir porta, sabotar, reparar, tablet)
+  #acao(a, dt) {
+    const ac = a.acao;
+    if (!ac) return;
+    if (a.alvo && ac.tipo !== 'tablet') return; // em combate: pausa a ação
+    if (ac.tipo === 'abrir') {
+      ac.resta -= dt;
+      if (ac.resta <= 0) {
+        const porta = this.portas[ac.porta];
+        porta.aberta = true;
+        a.acao = null;
+        this.log(`${porta.nome} aberta por ${a.nome}`, 'porta');
+      }
+    } else if (ac.tipo === 'reparar') {
+      const s = this.spots.find((x) => x.id === ac.spot);
+      if (s.estado !== 'sabotado') { a.acao = null; return; }
+      s.reparo += dt / this.R.reparo;
+      if (s.reparo >= 1) {
+        s.estado = 'intacto'; s.progresso = 0; s.reparo = 0; s.reparos++;
+        this.stats.reparos++;
+        a.acao = null;
+        this.log(`${a.nome} reparou: ${s.nome}`, 'reparo');
+      }
+    }
+    // 'sabotar' é contado em #spots (vários atacantes somam); 'tablet' é controlado pelos bots
+  }
+
+  // ------------------------------------------------------------------ percepção
+  #ve(obs, alvo, yaw, fov, alcance, olho = OLHO) {
+    const dx = alvo.x - obs.x, dz = alvo.z - obs.z;
+    const ay = alvo.y + (alvo.ent === 'agente' ? PEITO : alvo.olho);
+    const oy = obs.y + (obs.ent === 'agente' ? olho : obs.olho);
+    const d = Math.hypot(dx, ay - oy, dz);
+    if (d > alcance) return false;
+    if (d > this.R.visao.perto) {
+      const ang = Math.atan2(-dx, -dz) - yaw;
+      const diff = Math.abs(Math.atan2(Math.sin(ang), Math.cos(ang)));
+      if (diff > (fov * Math.PI) / 360) return false;
+    }
+    if (this.mapa.visao(obs.x, oy, obs.z, alvo.x, ay, alvo.z)) return true;
+    // atrás de uma mureta o peito some, mas a cabeça aparece
+    return alvo.ent === 'agente' && this.mapa.visao(obs.x, oy, obs.z, alvo.x, alvo.y + CABECA, alvo.z);
+  }
+
+  // quanto do corpo de quem está em (x, y, z) aparece para um olho em `de` (0 = coberto, 1 = exposto)
+  exposicaoEm(x, y, z, de) {
+    const dx = x - de.x, dz = z - de.z, L = Math.hypot(dx, dz) || 1;
+    const px = -dz / L * 0.28, pz = dx / L * 0.28; // perpendicular à linha de tiro
+    let vistos = 0;
+    for (const [lat, h] of CORPO) {
+      if (this.mapa.visao(de.x, de.y, de.z, x + px * lat, y + h, z + pz * lat)) vistos++;
+    }
+    return vistos / CORPO.length;
+  }
+
+  #exposicao(alvo, atirador) {
+    const chave = atirador.id + ':' + alvo.id;
+    const c = this.cacheExp.get(chave);
+    if (c && c.t === this.tick >> 1) return c.v;
+    const oy = atirador.y + (atirador.ent === 'agente' ? OLHO : atirador.olho);
+    const v = this.exposicaoEm(alvo.x, alvo.y, alvo.z, { x: atirador.x, y: oy, z: atirador.z });
+    this.cacheExp.set(chave, { t: this.tick >> 1, v });
+    return v;
+  }
+
+  #percepcao() {
+    const V = this.R.visao;
+    const vivos = this.vivos;
+    for (const a of vivos) {
+      a.visiveis = [];
+      if (a.acao?.tipo === 'tablet') continue; // olhando o tablet: não vê o mundo
+      for (const b of vivos) {
+        if (b.time === a.time) continue;
+        if (this.#ve(a, b, a.yaw, V.fov, V.alcance)) a.visiveis.push(b);
+      }
+      if (a.time === 'atk') for (const o of this.objetos) if (o.vivo && this.#ve(a, o, a.yaw, V.fov, o.tipo === 'camera' ? 18 : V.alcance)) a.visiveis.push(o);
+      for (const b of a.visiveis) if (b.ent === 'agente') this.#saber(a.time, b);
+    }
+    // câmeras marcam atacantes para o time todo; torreta/drone controlados também enxergam
+    for (const o of this.objetos) {
+      if (!o.vivo) continue;
+      o.visiveis = [];
+      if (o.tipo === 'drone' && !o.controlado) continue;
+      const cfg = this.R.objetos.camera;
+      const yaw = (o.yaw * Math.PI) / 180;
+      const fov = o.tipo === 'camera' ? cfg.fov : o.tipo === 'torreta' ? o.arco : 360;
+      const alcance = o.tipo === 'camera' ? cfg.alcance : this.R.armas[o.tipo].alcance;
+      if (o.tipo === 'torreta' && !o.controlado) continue;
+      for (const b of vivos) {
+        if (b.time !== 'atk') continue;
+        if (this.#ve(o, b, o.tipo === 'drone' ? Math.atan2(-(b.x - o.x), -(b.z - o.z)) : yaw, fov, alcance)) {
+          o.visiveis.push(b);
+          this.#saber('def', b);
+          if (o.tipo === 'camera' && (this.t - (o.vistoUltimo.get(b.id) ?? -99)) > 8) this.log(`${o.nome} avistou ${b.nome}`, 'camera');
+          o.vistoUltimo.set(b.id, this.t);
+        }
+      }
+    }
+    // ruídos: o time inimigo ouve dentro do raio
+    for (const r of this.ruidos) {
+      if (r.ouvido) continue;
+      r.ouvido = true;
+      const outro = r.time === 'atk' ? 'def' : 'atk';
+      if (vivos.some((b) => b.time === outro && Math.hypot(b.x - r.x, b.y - r.y, b.z - r.z) <= r.raio)) {
+        this.pistas[outro].push({ x: r.x, y: r.y, z: r.z, t: this.t, motivo: 'ruído' });
+      }
+    }
+  }
+
+  #saber(time, b) { this.inimigos[time].set(b.id, { x: b.x, y: b.y, z: b.z, t: this.t }); }
+
+  #ruido(a, raio) { if (raio > 0) this.ruidos.push({ x: a.x, y: a.y, z: a.z, raio, time: a.time, t: this.t }); }
+
+  // ------------------------------------------------------------------ combate
+  // habilidade do atirador contra este alvo: o nível escolhido vale só contra o jogador
+  #hab(alvo) {
+    const H = this.R.habilidade;
+    return alvo?.humano && this.dificuldade ? H[this.dificuldade] : H.base;
+  }
+
+  #combate(a, dt) {
+    if (a.acao?.tipo === 'tablet') { a.alvo = null; a.parado = true; return; }
+    // pessoas primeiro; objetos (câmeras, torreta, drone) só quando não há ninguém à vista
+    let alvo = null, md = Infinity, pessoa = false;
+    for (const b of a.visiveis) {
+      if (!b.vivo) continue;
+      const d = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      const ehPessoa = b.ent === 'agente';
+      if ((ehPessoa && !pessoa) || (ehPessoa === pessoa && d < md)) { md = d; alvo = b; pessoa = ehPessoa; }
+    }
+    const H = this.#hab(alvo);
+    if (alvo !== a.alvo) {
+      a.alvo = alvo;
+      if (alvo) {
+        let r = H.reacao[0] + this.rand() * (H.reacao[1] - H.reacao[0]);
+        const ang = Math.atan2(-(alvo.x - a.x), -(alvo.z - a.z)) - a.yaw;
+        if (Math.abs(Math.atan2(Math.sin(ang), Math.cos(ang))) < this.R.mira.angulo * Math.PI / 180) r *= this.R.mira.reacao; // já mirando ali
+        a.prontoEm = this.t + r;
+        a.miraDesde = this.t; // a mira começa a assentar agora
+      }
+    }
+    a.parado = !!alvo;
+    if (!alvo) return;
+    // virar leva tempo: gira no máximo `giro` °/s em direção ao alvo
+    const desejado = Math.atan2(-(alvo.x - a.x), -(alvo.z - a.z));
+    let diff = Math.atan2(Math.sin(desejado - a.yaw), Math.cos(desejado - a.yaw));
+    const passo = (H.giro * Math.PI / 180) * dt;
+    a.yaw += Math.max(-passo, Math.min(passo, diff));
+    diff = Math.atan2(Math.sin(desejado - a.yaw), Math.cos(desejado - a.yaw));
+    if (Math.abs(diff) > this.R.mira.tolerancia * Math.PI / 180) return; // ainda virando
+    // rajada: solta o gatilho quando o recuo passa do limite para essa distância, volta quando assenta
+    const limite = this.R.mira.rajada.find(([d]) => md <= d)[1];
+    if (a.spray >= limite) a.soltou = true;
+    if (a.soltou && a.spray > 0.04) return;
+    a.soltou = false;
+    this.#atirar(a, alvo, this.R.armas[a.arma], md, H);
+  }
+
+  #combateObjeto(o) {
+    // torreta e drone controlados pelo Operador
+    let alvo = null, md = Infinity;
+    for (const b of o.visiveis) {
+      if (!b.vivo) continue;
+      const d = Math.hypot(b.x - o.x, b.y - o.y, b.z - o.z);
+      if (d < md) { md = d; alvo = b; }
+    }
+    if (alvo !== o.alvo) { o.alvo = alvo; if (alvo) o.prontoEm = this.t + 0.4; }
+    o.parado = !!alvo;
+    if (alvo) this.#atirar(o, alvo, this.R.armas[o.tipo], md, null);
+  }
+
+  // H: habilidade do atirador (null para torreta/drone, que não assentam mira)
+  #atirar(a, alvo, arma, dist, H) {
+    if (this.t < a.prontoEm || this.t < a.proxTiro || dist > arma.alcance) return;
+    a.proxTiro = this.t + arma.cadencia * (0.9 + this.rand() * 0.2);
+    const M = this.R.mira;
+    let p = arma.precisao * Math.max(0.05, 1 - arma.queda * dist);
+    if (H) {
+      // mira assentando: de `inicio` até 1 ao longo de `assentar` segundos com o alvo à vista
+      const k = Math.min(1, (this.t - a.miraDesde) / H.assentar);
+      const inicio = Math.max(H.inicio, arma.inicioMin ?? 0);
+      p *= H.precisao * (inicio + (1 - inicio) * k);
+    }
+    // alvo em movimento: o que pesa é a velocidade angular (cruzar a frente de perto é o mais difícil)
+    const dx = alvo.x - a.x, dz = alvo.z - a.z, d = Math.hypot(dx, dz) || 1;
+    const vx = alvo.vx ?? 0, vz = alvo.vz ?? 0;
+    const lateral = Math.abs(vx * (-dz / d) + vz * (dx / d)), radial = Math.abs(vx * (dx / d) + vz * (dz / d));
+    p /= 1 + M.angular * (lateral / Math.max(d, 1.5));
+    if (radial > 1) p *= M.radial;
+    if (a.movendo) p *= M.andando;                         // atirando enquanto anda
+    if (this.t < (a.sustoAte ?? 0)) p *= M.susto.fator;    // acabou de tomar tiro
+    const chaveArma = a.ent === 'objeto' ? a.tipo : a.arma;
+    p *= Math.max(0.3, 1 - (a.spray ?? 0) * 1.2);           // recuo acumulado
+    a.spray = (a.spray ?? 0) + (M.recuo[chaveArma] ?? 0);
+    if (alvo.ent === 'agente') p *= this.#exposicao(alvo, a); // parte do corpo coberta
+    const acerto = this.rand() < Math.max(0.02, Math.min(0.95, p));
+    const oy = a.y + (a.ent === 'agente' ? OLHO - 0.2 : a.olho);
+    const ay = alvo.y + (alvo.ent === 'agente' ? PEITO : alvo.olho);
+    this.tiros.push({ de: [a.x, oy, a.z], ate: [alvo.x + (acerto ? 0 : (this.rand() - 0.5) * 1.5), ay + (acerto ? 0 : (this.rand() - 0.5)), alvo.z], acerto, t: this.t, time: a.time });
+    if (a.ent === 'agente') this.#ruido(a, this.R.ruido.tiro);
+    if (!acerto) return;
+    const dano = a.arma === 'escopeta' ? arma.dano * (1 - 0.6 * dist / arma.alcance) : arma.dano;
+    this.dano(alvo, dano, a, a.ent === 'objeto' ? a.tipo : a.arma);
+  }
+
+  dano(alvo, d, autor, causa) {
+    if (!alvo.vivo) return;
+    if (alvo.ent === 'agente' && this.t < alvo.protegidoAte) return;
+    alvo.hp -= d;
+    if (alvo.ent === 'agente') {
+      alvo.sustoAte = this.t + this.R.mira.susto.dur;
+      // o atacado percebe de onde veio
+      if (autor) { if (autor.ent === 'agente') this.#saber(alvo.time, autor); else this.pistas[alvo.time].push({ x: autor.x, y: autor.y, z: autor.z, t: this.t, motivo: causa }); }
+      if (alvo.acao?.tipo === 'tablet') this.sairTablet(alvo, this.R.tabletSaida);
+      if (alvo.acao?.tipo === 'sabotar' || alvo.acao?.tipo === 'reparar') alvo.acao = null;
+    }
+    if (alvo.hp > 0) return;
+    alvo.vivo = false;
+    if (alvo.ent === 'objeto') {
+      this.log(`${alvo.nome} destruída por ${autor?.nome ?? '?'}`, 'objeto');
+      if (alvo.controlado) { const op = this.agentes.find((x) => x.acao?.obj === alvo); if (op) this.sairTablet(op, 0); }
+      return;
+    }
+    alvo.mortesProprias++;
+    alvo.reaparecerEm = this.t + this.R.reaparecer[alvo.time];
+    this.mortes[alvo.time]++;
+    if (autor?.ent === 'agente') autor.abates++;
+    this.stats.causas[causa] = (this.stats.causas[causa] ?? 0) + 1;
+    this.inimigos[alvo.time === 'atk' ? 'def' : 'atk'].delete(alvo.id);
+    this.log(`${autor?.nome ?? causa} → ${alvo.nome} (${causa})`, alvo.time === 'atk' ? 'morteAtk' : 'morteDef');
+  }
+
+  // ------------------------------------------------------------------ cobertura
+  // Procura, perto de `a`, um ponto onde ele fique coberto das ameaças ({ x, y, z } dos olhos inimigos).
+  //   modo 'combater': continua vendo a ameaça principal, mas com o corpo protegido
+  //   modo 'esconder': nenhuma ameaça o vê
+  // Devolve { x, y, z, no, exp } ou null.
+  buscarCobertura(a, ameacas, modo) {
+    if (!ameacas.length || a.voa) return null;
+    const C = this.R.cobertura, m = this.mapa, y = a.y;
+    if (a.seg && Math.abs(a.seg.ay - a.seg.by) > 0.05) return null; // em rampa/escada: não procura
+    const principal = ameacas[0];
+    const expDe = (x, z) => Math.max(...ameacas.map((t) => this.exposicaoEm(x, y, z, t)));
+    const atual = expDe(a.x, a.z);
+    const cands = [];
+    for (const r of [1.2, 2.4, 3.6, 5, C.raio]) {
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2 + r;
+        const x = a.x + Math.cos(ang) * r, z = a.z + Math.sin(ang) * r;
+        if (!m.andavel(x, y, z)) continue;
+        const exp = expDe(x, z);
+        if (modo === 'esconder' ? exp > 0 : exp > 0.6) continue;
+        if (modo === 'combater' && !m.visao(x, y + OLHO, z, principal.x, principal.y - 0.4, principal.z)) continue;
+        cands.push({ x, y, z, exp, nota: exp * 3 + r * 0.15 });
+      }
+    }
+    cands.sort((u, v) => u.nota - v.nota);
+    for (const c of cands.slice(0, 6)) {
+      if (modo === 'combater' && atual - c.exp < C.ganhoMin) break;
+      if (!m.linhaLivre(a.x, a.z, c.x, c.z, y)) continue;
+      const no = this.ancora(c.x, c.y, c.z);
+      if (no == null) continue;
+      return { ...c, no };
+    }
+    return null;
+  }
+
+  // nó do grafo alcançável em linha reta a partir de um ponto
+  ancora(x, y, z) {
+    const perto = this.nav.nos.filter((n) => Math.abs(n.y - y) < 0.3 && Math.hypot(n.x - x, n.z - z) < 14)
+      .sort((u, v) => Math.hypot(u.x - x, u.z - z) - Math.hypot(v.x - x, v.z - z));
+    for (const n of perto.slice(0, 5)) if (this.mapa.linhaLivre(x, z, n.x, n.z, y)) return n.id;
+    return null;
+  }
+
+  // está parado exatamente num nó (não num ponto livre nem andando)?
+  noNo(a, no) { return a.no === no && !a.seg && !a.livre; }
+
+  // ------------------------------------------------------------------ Operador
+  entrarTablet(op, obj) {
+    op.acao = { tipo: 'tablet', obj };
+    obj.controlado = true;
+    op.parado = true;
+    this.parar(op);
+    this.log(`${op.nome} assumiu: ${obj.nome}`, 'objeto');
+  }
+
+  sairTablet(op, bloqueio) {
+    const obj = op.acao?.obj;
+    if (obj) { obj.controlado = false; obj.alvo = null; obj.visiveis = []; if (obj.voa) { obj.caminho = []; obj.destino = null; } }
+    op.acao = null;
+    op.parado = false;
+    op.tabletBloqueadoAte = this.t + bloqueio;
+  }
+
+  // ------------------------------------------------------------------ armadilhas
+  #armadilhas() {
+    const A = this.R.armadilhas;
+    for (const tr of this.armadilhas) {
+      if (!tr.ativa) continue;
+      for (const a of this.agentes) {
+        if (!a.vivo || a.time !== 'atk') continue;
+        if (tr.tipo === 'mina') {
+          const [x, y, z] = tr.pos;
+          if (Math.hypot(a.x - x, a.z - z) < A.mina.raio && Math.abs(a.y - y) < 1) {
+            tr.ativa = false;
+            this.ruidos.push({ x, y, z, raio: this.R.ruido.explosao, time: 'def', t: this.t });
+            this.pistas.def.push({ x, y, z, t: this.t, motivo: 'mina' });
+            this.log(`Mina explodiu em ${a.nome}`, 'armadilha');
+            this.dano(a, A.mina.dano, null, 'mina');
+            break;
+          }
+        } else if (Math.abs(a.y - tr.de[1]) < 1.2 && (distSegmento(a, tr.de, tr.ate) < 0.3 || cruza(a.px, a.pz, a.x, a.z, tr.de[0], tr.de[2], tr.ate[0], tr.ate[2]))) {
+          tr.ativa = false;
+          this.pistas.def.push({ x: a.x, y: a.y, z: a.z, t: this.t, motivo: 'laser' });
+          this.#saber('def', a);
+          this.log(`${a.nome} disparou um laser`, 'armadilha');
+          this.dano(a, A.laser.dano, null, 'laser');
+          break;
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ spots
+  #spots(dt) {
+    for (const s of this.spots) {
+      if (s.estado === 'sabotado') continue;
+      const quem = this.agentes.filter((a) => a.vivo && a.acao?.tipo === 'sabotar' && a.acao.spot === s.id && !a.alvo);
+      if (!quem.length) { if (s.estado === 'sabotando') s.estado = 'intacto'; continue; }
+      this.#comecouSabotagem(s);
+      // bots avançam pelo tempo; o humano avança resolvendo o minigame (contribuir)
+      const n = quem.filter((a) => !a.acao.manual).length;
+      if (!n) continue;
+      s.progresso += (dt / this.R.minigame[s.id]) * (quem.length >= 2 ? this.R.bonusEquipe : 1) * (n / quem.length);
+      if (s.progresso >= 1) this.#concluirSabotagem(s);
+    }
+  }
+
+  #comecouSabotagem(s) {
+    if (s.estado !== 'intacto') return;
+    s.estado = 'sabotando';
+    this.pistas.def.push({ x: s.x, y: s.y, z: s.z, t: this.t, motivo: 'sabotagem', spot: s.id });
+    if (s.progresso === 0) this.log(`ALERTA: sabotagem começou em ${s.nome}`, 'alerta');
+  }
+
+  #concluirSabotagem(s) {
+    s.progresso = 1;
+    s.estado = 'sabotado';
+    this.stats.sabotagens++;
+    for (const a of this.agentes) if (a.acao?.tipo === 'sabotar' && a.acao.spot === s.id) a.acao = null;
+    this.log(`SABOTADO: ${s.nome}`, 'sabotado');
+  }
+
+  // ------------------------------------------------------------------ jogador humano
+  // O jogador controla um agente: a interface escreve posição e direção a cada quadro, atira por raio
+  // e pede ações. As regras (tempo de tranca, alerta, ruído, dano, reaparecimento) continuam aqui.
+  tornarHumano(a) {
+    a.humano = true;
+    this.parar(a);
+    a.acao = null; a.alvo = null; a.parado = false; a.livre = false; a.seg = null;
+  }
+
+  moverHumano(a, x, y, z, yaw, movendo) {
+    if (!a.vivo) return;
+    a.x = x; a.y = y; a.z = z; a.yaw = yaw; a.movendo = movendo;
+    if (this.t - (a.noEm ?? -9) > 0.5) { a.no = this.nav.maisProximo(x, y, z); a.noEm = this.t; }
+  }
+
+  // tiro do jogador que acertou `alvo` (agente ou objeto); o tiro sempre faz barulho
+  tiroHumano(a, alvo, dano, causa) {
+    this.#ruido(a, this.R.ruido.tiro);
+    if (alvo && alvo.time !== a.time) this.dano(alvo, dano, a, causa);
+  }
+
+  ruidoHumano(a, raio = this.R.ruido.tiro) { this.#ruido(a, raio); }
+
+  // pede uma ação; devolve true se começou. { tipo: 'abrir', porta } | { tipo: 'sabotar', spot } | { tipo: 'reparar', spot }
+  iniciarAcao(a, pedido) {
+    if (!a.vivo || a.acao) return false;
+    if (pedido.tipo === 'abrir') {
+      const porta = this.portas[pedido.porta];
+      if (!porta || porta.aberta || a.time !== 'atk') return false;
+      this.#comecarAbrir(a, porta);
+      return true;
+    }
+    const s = this.spots.find((x) => x.id === pedido.spot);
+    if (!s || Math.hypot(a.x - s.x, a.z - s.z) > 2.2 || Math.abs(a.y - s.y) > 1) return false;
+    if (pedido.tipo === 'sabotar' && a.time === 'atk' && s.estado !== 'sabotado') {
+      a.acao = { tipo: 'sabotar', spot: s.id, manual: true };
+      return true;
+    }
+    if (pedido.tipo === 'reparar' && a.time === 'def' && s.estado === 'sabotado' && s.reparos < this.R.reparosPorSpot) {
+      a.acao = { tipo: 'reparar', spot: s.id };
+      return true;
+    }
+    return false;
+  }
+
+  cancelarAcao(a) { a.acao = null; }
+
+  // o jogador resolveu uma etapa do minigame: avança a sabotagem
+  contribuir(a, spotId, fracao) {
+    const s = this.spots.find((x) => x.id === spotId);
+    if (!s || s.estado === 'sabotado' || a.acao?.tipo !== 'sabotar' || a.acao.spot !== spotId) return;
+    this.#comecouSabotagem(s);
+    const outros = this.agentes.some((o) => o !== a && o.vivo && o.acao?.tipo === 'sabotar' && o.acao.spot === spotId);
+    s.progresso = Math.min(1, s.progresso + fracao * (outros ? this.R.bonusEquipe / 2 + 0.5 : 1));
+    if (s.progresso >= 1) this.#concluirSabotagem(s);
+  }
+
+  // ------------------------------------------------------------------ limpeza e vitória
+  #limpar() {
+    const m = this.R.memoria;
+    for (const time of ['atk', 'def']) {
+      for (const [id, v] of this.inimigos[time]) if (this.t - v.t > m) this.inimigos[time].delete(id);
+      this.pistas[time] = this.pistas[time].filter((p) => this.t - p.t <= m);
+    }
+    this.ruidos = this.ruidos.filter((r) => this.t - r.t < 1);
+    if (this.tick % 2 === 0) this.cacheExp.clear();
+    this.tiros = this.tiros.filter((s) => this.t - s.t < 0.15);
+  }
+
+  #vitoria() {
+    if (this.spots.every((s) => s.estado === 'sabotado')) this.#terminar('atk', 'todos os spots sabotados');
+    else if (this.mortes.atk >= this.R.nMortes) this.#terminar('def', `${this.R.nMortes} atacantes eliminados`);
+    else if (this.t >= this.R.duracao) this.#terminar('def', 'tempo esgotado');
+  }
+
+  #terminar(vencedor, motivo) {
+    this.fim = { vencedor, motivo, t: this.t };
+    this.log(`FIM: ${vencedor === 'atk' ? 'ATACANTES' : 'DEFENSORES'} vencem (${motivo})`, 'fim');
+  }
+
+  // para cada spot, quantos ainda faltam
+  get faltam() { return this.spots.filter((s) => s.estado !== 'sabotado').length; }
+}
+
+// os segmentos PQ e AB se cruzam (no plano xz)?
+function cruza(px, pz, qx, qz, ax, az, bx, bz) {
+  const o = (x1, z1, x2, z2, x3, z3) => Math.sign((x2 - x1) * (z3 - z1) - (z2 - z1) * (x3 - x1));
+  return o(px, pz, qx, qz, ax, az) !== o(px, pz, qx, qz, bx, bz) && o(ax, az, bx, bz, px, pz) !== o(ax, az, bx, bz, qx, qz);
+}
+
+function distSegmento(p, a, b) {
+  const abx = b[0] - a[0], abz = b[2] - a[2];
+  const t = Math.max(0, Math.min(1, ((p.x - a[0]) * abx + (p.z - a[2]) * abz) / (abx * abx + abz * abz || 1)));
+  return Math.hypot(p.x - (a[0] + abx * t), p.z - (a[2] + abz * t));
+}
+
+// Posições de espera em cada sala: pontos encostados (parede ou móvel), fora da frente das portas, de onde
+// se vigia o máximo possível (portas da sala e o spot) dentro de um leque de ~100°.
+// { [areaId]: [{ x, y, z, no, olhar, vigia: [ids], spot }] }
+function calcularEsperas(mapa, dados) {
+  const res = {};
+  const nos = mapa.nos;
+  const LEQUE = (100 * Math.PI) / 180;
+  for (const area of dados.areas) {
+    if (area.tipo !== 'sala' || typeof area.piso !== 'number') continue;
+    const y = area.piso;
+    const portas = nos.filter((n) => n.tipo === 'portal' && n.areas.includes(area.id));
+    const spot = nos.find((n) => n.tipo === 'spot' && n.areas.includes(area.id));
+    const alvos = [...portas, ...(spot ? [spot] : [])];
+    const doArea = nos.filter((n) => n.areas.includes(area.id) && Math.abs(n.y - y) < 0.3);
+    const cands = [];
+    for (let x = area.x0 + 0.75; x < area.x1 - 0.5; x += 0.75) {
+      for (let z = area.z0 + 0.75; z < area.z1 - 0.5; z += 0.75) {
+        if (!mapa.andavel(x, y, z, 0.45)) continue;
+        // na frente de uma porta (quem entra dá de cara): descarta
+        if (portas.some((pt) => Math.hypot(pt.x - x, pt.z - z) < 3)) continue;
+        let encosto = 0;
+        for (let k = 0; k < 8; k++) { const t = (k / 8) * Math.PI * 2; if (!mapa.aberto(x + Math.cos(t) * 0.9, y + 1, z + Math.sin(t) * 0.9)) encosto++; }
+        // o que se vê daqui, e em que direção
+        const vistos = alvos.filter((n) => mapa.visao(x, y + OLHO, z, n.x, n.y + PEITO, n.z))
+          .map((n) => ({ n, ang: Math.atan2(-(n.x - x), -(n.z - z)), d: Math.hypot(n.x - x, n.z - z) }));
+        if (!vistos.length) continue;
+        // melhor leque de 100° (centrado em cada alvo visto, conta quantos cabem)
+        let melhor = null;
+        for (const c of vistos) {
+          for (const desloc of [-LEQUE / 2 + 0.05, 0, LEQUE / 2 - 0.05]) {
+            const centro = c.ang + desloc;
+            const dentro = vistos.filter((v) => Math.abs(Math.atan2(Math.sin(v.ang - centro), Math.cos(v.ang - centro))) <= LEQUE / 2);
+            if (!melhor || dentro.length > melhor.dentro.length) melhor = { centro, dentro };
+          }
+        }
+        const temSpot = melhor.dentro.some((v) => v.n === spot);
+        const nPortas = melhor.dentro.length - (temSpot ? 1 : 0);
+        const dMedia = melhor.dentro.reduce((t, v) => t + v.d, 0) / melhor.dentro.length;
+        const nota = nPortas * 6 + (temSpot ? 4 : 0) + Math.min(encosto, 4) * 0.8 - Math.abs(dMedia - 7) * 0.3;
+        cands.push({ x, y, z, nota, olhar: melhor.centro, vigia: melhor.dentro.map((v) => v.n.id), spot: temSpot });
+      }
+    }
+    cands.sort((u, v) => v.nota - u.nota);
+    const escolhidas = [];
+    for (const c of cands) {
+      if (escolhidas.length >= 6) break;
+      if (escolhidas.some((e) => Math.hypot(e.x - c.x, e.z - c.z) < 2.5)) continue;
+      const ancora = doArea.sort((u, v) => Math.hypot(u.x - c.x, u.z - c.z) - Math.hypot(v.x - c.x, v.z - c.z))
+        .find((n) => mapa.linhaLivre(c.x, c.z, n.x, n.z, y));
+      if (!ancora) continue;
+      escolhidas.push({ ...c, no: ancora.id });
+    }
+    if (escolhidas.length) res[area.id] = escolhidas;
+  }
+  return res;
+}

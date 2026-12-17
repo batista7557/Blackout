@@ -1,0 +1,21 @@
+{
+  "name": "patio7-fps-teste",
+  "version": "0.1.0",
+  "description": "FPS de teste para web (Three.js) usando os assets em /Assets",
+  "scripts": {
+    "assets": "node scripts/convert-assets.mjs",
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "build": "node scripts/build.mjs",
+    "preview": "node server.mjs --dist",
+    "mapa": "node scripts/check-mapa.mjs",
+    "simular": "node scripts/simular.mjs"
+  },
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "three": "^0.187.0",
+    "three-mesh-bvh": "^0.10.1"
+  },
+  "private": true
+}

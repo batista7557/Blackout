@@ -1,0 +1,145 @@
+{
+  "weapons": {
+    "Pistol_01": {
+      "mesh": "Pistol_01.fbx",
+      "extra": "Pistol_01_Extra.fbx",
+      "texture": "Pistol_01_Albedo.png",
+      "arms": {
+        "idle": "arms_idle.json",
+        "walk": "arms_walk.json",
+        "run": "arms_run.json",
+        "aimIdle": "arms_aimIdle.json",
+        "aimWalk": "arms_aimWalk.json",
+        "fire": "arms_fire.json",
+        "aimFire": "arms_aimFire.json",
+        "reload": "arms_reload.json",
+        "draw": "arms_draw.json",
+        "hide": "arms_hide.json"
+      },
+      "gun": {
+        "fire": "gun_fire.json",
+        "reload": "gun_reload.json",
+        "empty": "gun_empty.json"
+      }
+    },
+    "SMG_01": {
+      "mesh": "SMG_01.fbx",
+      "extra": "SMG_01_Extra.fbx",
+      "texture": "SMG_01_Albedo.png",
+      "arms": {
+        "idle": "arms_idle.json",
+        "walk": "arms_walk.json",
+        "run": "arms_run.json",
+        "aimIdle": "arms_aimIdle.json",
+        "aimWalk": "arms_aimWalk.json",
+        "fire": "arms_fire.json",
+        "aimFire": "arms_aimFire.json",
+        "reload": "arms_reload.json",
+        "draw": "arms_draw.json",
+        "hide": "arms_hide.json"
+      },
+      "gun": {
+        "fire": "gun_fire.json",
+        "reload": "gun_reload.json"
+      }
+    },
+    "Rifle_01": {
+      "mesh": "Rifle_01.fbx",
+      "extra": "Rifle_01_Extra.fbx",
+      "texture": "Rifle_01_Albedo.png",
+      "arms": {
+        "idle": "arms_idle.json",
+        "walk": "arms_walk.json",
+        "run": "arms_run.json",
+        "aimIdle": "arms_aimIdle.json",
+        "aimWalk": "arms_aimWalk.json",
+        "fire": "arms_fire.json",
+        "aimFire": "arms_aimFire.json",
+        "reload": "arms_reload.json",
+        "draw": "arms_draw.json",
+        "hide": "arms_hide.json"
+      },
+      "gun": {
+        "fire": "gun_fire.json",
+        "reload": "gun_reload.json"
+      }
+    },
+    "Shotgun_01": {
+      "mesh": "Shotgun_01.fbx",
+      "extra": null,
+      "texture": "Shotgun_01_Albedo.png",
+      "arms": {
+        "idle": "arms_idle.json",
+        "walk": "arms_walk.json",
+        "run": "arms_run.json",
+        "aimIdle": "arms_aimIdle.json",
+        "aimWalk": "arms_aimWalk.json",
+        "fire": "arms_fire.json",
+        "aimFire": "arms_aimFire.json",
+        "reloadStart": "arms_reloadStart.json",
+        "reloadStep": "arms_reloadStep.json",
+        "reloadEnd": "arms_reloadEnd.json",
+        "draw": "arms_draw.json",
+        "hide": "arms_hide.json"
+      },
+      "gun": {
+        "fire": "gun_fire.json",
+        "reloadStep": "gun_reloadStep.json",
+        "reloadEnd": "gun_reloadEnd.json"
+      }
+    }
+  },
+  "psxGuns": {
+    "Beretta": "guns/Beretta/Baretta9M.obj",
+    "Glock": "guns/Glock/Glock17.obj",
+    "HighCaliber": "guns/HighCaliber/HighCalibler.obj",
+    "USP": "guns/USP/USP.obj",
+    "Python": "guns/Python/ColtPyton.obj",
+    "Snub": "guns/Snub/StubNose38SpecialRevolver.obj",
+    "Special38": "guns/Special38/38SpecialRevolver.obj"
+  },
+  "ammo": {
+    "38": "ammo/38/38S_240.obj",
+    "9mm": "ammo/9mm/9mm_240.obj",
+    "50ae": "ammo/50ae/50AE_240.obj",
+    "12g": "ammo/12g/12g_red_240.obj",
+    "rifle": "ammo/rifle/RifleAmmo_240.obj",
+    "auto": "ammo/auto/Auto_Ammo_240.obj",
+    "large": "ammo/large/large_ammo_box_240.obj"
+  },
+  "props": {
+    "Barrel": {
+      "mesh": "props/Barrel/Barrel.fbx",
+      "texture": "props/Barrel/Barrel.png"
+    },
+    "Box": {
+      "mesh": "props/Box/Box.fbx",
+      "texture": "props/Box/Box.png"
+    },
+    "Cardboard": {
+      "mesh": "props/Cardboard/Cardboard.fbx",
+      "texture": "props/Cardboard/Cardboard.png"
+    },
+    "GarbageBag": {
+      "mesh": "props/GarbageBag/GarbageBag.fbx",
+      "texture": "props/GarbageBag/GarbageBag.png"
+    },
+    "TrashCan": {
+      "mesh": "props/TrashCan/TrashCan.fbx",
+      "texture": "props/TrashCan/TrashCan.png"
+    },
+    "Bottles": {
+      "mesh": "props/Bottles/Bottles.fbx",
+      "texture": "props/Bottles/Bottles.png"
+    },
+    "Conditioner": {
+      "mesh": "props/Conditioner/Conditioner.fbx",
+      "texture": "props/Conditioner/Conditioner.png"
+    }
+  },
+  "trees": {
+    "dead_tree_rt_1": "trees/dead_tree_rt_1.glb",
+    "dead_tree_rt_2": "trees/dead_tree_rt_2.glb",
+    "small_tree_rt_1": "trees/small_tree_rt_1.glb"
+  }
+}

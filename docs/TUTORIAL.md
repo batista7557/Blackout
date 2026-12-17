@@ -1,0 +1,504 @@
+# Fazendo um jogo tático com bots: o raciocínio por trás
+
+Este é um diário em forma de tutorial. Ele conta **por que** cada parte do modo Sabotagem foi construída do jeito que foi: as decisões de modelagem, as alternativas descartadas e os erros que as medições pegaram. O *quê* (regras, números, mapa) está em [DESIGN.md](DESIGN.md); aqui fica o *porquê*.
+
+Cada capítulo corresponde a uma etapa real do projeto, na ordem em que aconteceu. Ele vai crescendo conforme o jogo avança.
+
+---
+
+## Capítulo 0 — Antes do código: decidir o que é o jogo
+
+A tentação é abrir o editor e começar pelo que é visível: personagem, arma, mapa bonito. Num jogo de regras (time contra time, objetivos, condições de vitória), isso costuma dar errado. Você constrói muita coisa e só depois descobre que a regra central não fecha.
+
+**O que fizemos primeiro:** uma lista de perguntas com respostas curtas.
+- Quantos por time?
+- Como cada lado vence?
+- O que acontece quando alguém morre?
+- Onde se reaparece?
+- Como se entra na base?
+- O que os defensores têm além de armas?
+
+Cada resposta virou uma linha numa tabela de regras (DESIGN.md, seção 2). Algumas ideias foram propostas e **recusadas**, como reforços limitados e fase de preparação. Elas ficaram registradas mesmo assim, porque uma ideia recusada que ninguém anotou volta a ser discutida.
+
+**A decisão mais importante: bots contra bots primeiro.** Parece um desvio ("eu quero jogar, não assistir"), mas é o caminho mais curto para um jogo equilibrado:
+- Bots jogam milhares de partidas por minuto, e um humano joga uma a cada cinco minutos.
+- Toda regra pode ser medida. O tempo da rodada é curto demais? O N de mortes decide tudo? Uma entrada é dominante?
+- Quando o humano entrar, ele substitui um bot. A partida já funciona sem ele.
+
+> **Lição:** escreva as regras antes do código e decida cedo como você vai *medir* se elas funcionam.
+
+---
+
+## Capítulo 1 — Separar a lógica da imagem
+
+A primeira decisão de arquitetura, tomada antes de qualquer linha da partida:
+
+> **Tudo que é regra fica em JavaScript puro, sem three.js. O 3D só lê o estado e desenha.**
+
+```
+src/sab/
+  mapa-dados.js   ← só dados (o que existe no mundo)
+  mapa.js         ← transforma dados em geometria + navegação + consultas (puro)
+  regras.js       ← todos os números (puro)
+  partida.js      ← o núcleo: estado e regras (puro)
+  bots.js         ← decisões dos bots (puro)
+  navegacao.js    ← A* (puro)
+  greybox.js      ← desenha o mapa (three.js)
+  visual-partida.js ← desenha a partida (three.js)
+  main.js         ← junta tudo no navegador
+scripts/
+  simular.mjs     ← roda partidas no Node, sem janela
+```
+
+**Por quê:**
+1. **O mesmo código roda no navegador e no Node.** No Node, sem placa de vídeo nem `requestAnimationFrame`, uma partida de 5 minutos leva cerca de 0,15 s. É isso que torna possível simular 200 partidas em meio minuto.
+2. **Testabilidade.** Um bug de regra aparece no simulador sem abrir o navegador.
+3. **Rede, no futuro.** Um servidor de partida em Node vai usar exatamente o mesmo `partida.js`. Se a regra estivesse misturada com o desenho, isso exigiria uma reescrita.
+
+**Como o desenho conversa com a lógica:** o visual nunca altera o estado. Ele recebe a `Partida` e, a cada quadro, lê posições, vida e estado dos spots. A lógica não sabe que o visual existe.
+
+---
+
+## Capítulo 2 — O mapa como dados
+
+### Por que não modelar o mapa num editor 3D?
+
+Para um protótipo tático, o mapa vai mudar dezenas de vezes: mover uma entrada, alargar um corredor, trocar um spot de sala. Se ele for um arquivo `.glb`, cada mudança exige abrir um editor e reexportar, e o jogo não "entende" o mapa: não sabe onde ficam as salas, as portas e os caminhos.
+
+**A escolha:** o mapa é uma lista de retângulos com significado.
+
+```js
+{ id: 'servidores', nome: 'Sala dos servidores', tipo: 'sala', x0: -21, z0: -21, x1: -9, z1: -9, piso: F, teto: -4 },
+{ id: 'portaW', tipo: 'porta', x0: -30, z0: -5, x1: -27, z1: -3, piso: F, teto: -5, tranca: 'hack' },
+```
+
+Desses dados saem a geometria, o colisor, o grafo de navegação, as métricas e as consultas de visão. Mudar uma sala é mudar quatro números.
+
+### O modelo de colunas
+
+Como transformar retângulos em paredes, piso e teto sem calcular interseções?
+
+O mundo é dividido em **colunas de 1 m × 1 m**. Cada área "abre" um intervalo vertical `[piso, teto]` nas colunas que cobre. A superfície abre `[0, 4]` em todo lugar. Intervalos que se tocam se fundem, e é assim que uma rampa ou um poço "fura" o chão sem nenhum código especial. Tudo fora dos intervalos é rocha.
+
+A partir disso:
+- **paredes** surgem onde uma coluna está aberta e a vizinha não, na mesma altura;
+- **pisos e tetos** são as bordas dos intervalos, juntadas em retângulos grandes por um algoritmo guloso (menos polígonos).
+
+A alternativa seria CSG (operações booleanas de malhas): mais geral, porém muito mais complexa e frágil. Como a base é feita de salas retangulares, a grade resolve com uma fração do código.
+
+> **Lição:** escolha a representação mais simples que cubra o caso real. Generalizar depois é possível; simplificar uma coisa geral demais quase nunca acontece.
+
+### Validação automática
+
+`npm run mapa` constrói o mapa e reclama de:
+- áreas sobrepostas;
+- partes desconectadas;
+- entradas bloqueadas;
+- sólidos em cima de buracos;
+- móveis cortando caminhos.
+
+Como o mapa é dado, dá para **testá-lo como se testa código**. Isso já pegou vários erros meus antes de qualquer bot andar.
+
+---
+
+## Capítulo 3 — Navegação: um grafo, não uma malha
+
+Bots precisam achar caminhos. As opções:
+
+| Opção | Prós | Contras |
+|---|---|---|
+| Navmesh (malha de polígonos andáveis) | padrão da indústria, preciso | difícil de gerar sem ferramenta, pesado para o protótipo |
+| Grade (A* em células de 1 m) | simples | 40 mil células na superfície, caminhos em zigue-zague |
+| **Grafo de pontos** | leve, fácil de depurar, rápido | menos preciso: o bot anda entre nós |
+
+Escolhemos o **grafo**, porque o mapa já tem estrutura: salas, portas, corredores.
+- Um **portal** (nó) fica no meio de cada passagem entre duas áreas.
+- Áreas compridas ganham **nós internos** a cada cerca de 8 m.
+- Dentro de uma área retangular (convexa), **todos os nós se ligam entre si**. Num retângulo, a linha reta entre dois pontos internos nunca sai dele. Esse é o truque que dispensa testar colisão nas arestas.
+- Na superfície, uma grade de nós a cada 8 m, com teste de segmento contra os sólidos.
+
+**Custo em segundos, não em metros.** Cada aresta guarda quanto tempo leva para ser percorrida:
+- andar: distância ÷ 5,2 m/s;
+- escada: 4 s;
+- duto: mais lento (rastejar).
+
+Um custo em tempo deixa trancas, escadas e dutos na mesma moeda. A porta trancada vira "+8 s se você for atacante":
+
+```js
+custoPara(a) {
+  return (e) => {
+    let c = e.custo;
+    if (a.time === 'atk' && e.tranca && !this.portas[e.area]?.aberta) c += tranca[e.tranca];
+    ...
+  };
+}
+```
+
+O A* recebe uma **função de custo por quem anda**. O mesmo grafo serve para atacante (que paga a tranca), defensor (que passa livre) e drone (que voa). Também é assim que cada atacante ganha um "viés" aleatório por entrada a cada vida, o que espalha o uso das quatro entradas sem nenhuma regra extra.
+
+> **Lição:** dados neutros (o grafo) com políticas plugáveis (a função de custo) evitam um grafo diferente para cada tipo de agente.
+
+---
+
+## Capítulo 4 — Perguntas que o mundo precisa responder
+
+Bots não "veem" a imagem; eles fazem perguntas ao mapa. Definimos quatro:
+
+| Consulta | Pergunta | Usada para |
+|---|---|---|
+| `aberto(x, y, z)` | este ponto é ar? | base de todas as outras |
+| `visao(A, B)` | A enxerga B? | percepção, tiro, cobertura |
+| `andavel(x, y, z)` | cabe um corpo em pé aqui? | pontos de cobertura e espera |
+| `linhaLivre(A, B)` | dá para andar em linha reta? | sair do grafo |
+
+`visao` é a mais simples possível: **amostrar a linha a cada 0,35 m** e perguntar `aberto` em cada ponto. Não é exata (uma parede mais fina que 0,35 m poderia ser atravessada), mas nossas paredes têm no mínimo 1 m.
+
+**Otimização só quando medida.** A primeira versão de `aberto` percorria todos os sólidos do mapa a cada chamada. Isso só virou problema quando a busca de cobertura passou a fazer milhares de consultas por segundo. Aí indexamos as caixas por coluna (um `Map` de coluna → caixas que a tocam). Antes disso seria otimização no escuro.
+
+A otimização revelou um **bug antigo**: um ponto no subterrâneo, embaixo de um galpão da superfície, contava como "fechado", porque o teste do sólido só olhava `y < altura`, sem `y > 0`. O código antigo funcionava por sorte: nenhum túnel passava sob um galpão.
+
+---
+
+## Capítulo 5 — O núcleo da partida: um relógio fixo
+
+### Passo fixo de 0,1 s
+
+A partida avança em **passos fixos**, nunca pelo tempo do quadro de vídeo:
+
+```js
+passo() {
+  this.t += 0.1;
+  reaparecer quem já pode
+  percepção (a cada 2 passos)
+  bots decidem
+  cada agente: combate → ação → movimento
+  armadilhas, spots, limpeza, vitória
+}
+```
+
+**Por quê:**
+- **Determinismo.** Com a mesma semente, a mesma partida acontece de novo, idêntica. Um bug visto na partida "semente 7" pode ser reproduzido mil vezes.
+- **Independência do FPS.** No navegador lento do teste automático (swiftshader, 10 FPS), a lógica roda igual à de uma máquina rápida. No visualizador, um acumulador executa quantos passos couberem no tempo real (×1, ×4, ×8).
+- **A ordem é explícita.** Quem atira antes de quem se mover fica escrito no código, e não depende de qual callback chegou primeiro.
+
+A aleatoriedade vem de um **gerador com semente** (`mulberry32`), e nunca de `Math.random()` no núcleo.
+
+### Estado plano e legível
+
+Agentes são objetos simples, com campos nomeados em português:
+
+```js
+{ id, nome, time, papel, hp, vivo, x, y, z, yaw, no, seg, caminho, acao, alvo, visiveis, ... }
+```
+
+Não há sistema de componentes nem herança. Para um protótipo com 10 agentes, objetos simples são mais fáceis de ler no depurador e no registro. Se o jogo crescer para centenas de entidades, a hora de reorganizar é essa.
+
+### O que o bot sabe ≠ o que é verdade
+
+Um erro clássico de IA de jogo é o bot "trapacear": saber onde o inimigo está porque o código tem acesso a tudo. Separamos:
+- **verdade:** `agentes[i].x`;
+- **conhecimento do time:** `inimigos.def` guarda a última posição *vista*, com o horário. Expira em 10 s;
+- **pistas:** posições aproximadas de ruídos (tiro, hack, escada) e alertas (sabotagem, laser).
+
+Os bots só decidem com base no conhecimento e nas pistas. Com isso, o duto silencioso, o hack barulhento e a câmera que "marca" atacantes passam a ter efeito de verdade na partida.
+
+### Combate probabilístico, não balístico
+
+Não simulamos projéteis. A cada tiro:
+
+```
+chance = precisão × (1 − queda × distância) × (0,8 se o alvo anda) × (0,6 se o atirador anda) × exposição
+```
+
+**Por quê:** a balística exige mira, e a mira dos bots seria outra fonte de erro para calibrar. A fórmula expõe exatamente os parâmetros que importam para o equilíbrio. Quando o humano entrar, os tiros *dele* serão por raio de verdade, e o modelo dos bots só precisa produzir duelos com duração parecida.
+
+### Registro de eventos
+
+Tudo que importa vira uma linha no registro (`p.log`): "A3 começou a hackear", "SABOTADO: cofre", "D4 → A2 (fuzil)". Ele serve ao mesmo tempo para:
+- o painel na tela;
+- `npm run simular -- 1 --log`;
+- depurar ("por que o defensor não respondeu ao alerta?").
+
+---
+
+## Capítulo 6 — Bots: regras de um lado, táticas do outro
+
+`partida.js` decide **o que é possível e o que acontece**: mover, ver, atirar, sabotar.
+`bots.js` decide **o que tentar**: para onde ir, o que fazer.
+
+Algumas coisas ficam no núcleo, e não no bot, de propósito:
+- **mirar e atirar em quem está à vista** é automático. Todo bot faz isso, e é mais "reflexo" que "decisão";
+- **parar numa porta trancada para abri-la** faz parte do movimento.
+
+O bot cuida da camada de cima, em dois níveis:
+1. **Comandante por time:** escolhe os spots-alvo (atacantes) e manda gente responder a alertas e reparar (defensores).
+2. **Papéis individuais:** assalto, hackeador, operador, âncora, patrulha. Cada um é uma função curta.
+
+**Decisões a cada 0,5 s, desencontradas.** Cada bot tem um `proxDecisao` sorteado no início. Decidir a cada passo seria caro e deixaria os bots nervosos (trocando de ideia o tempo todo); decidir todos juntos criaria picos.
+
+> **Lição:** separe "física/regras" de "cérebro". O cérebro do humano, quando ele entrar, vai substituir só `bots.js` para um agente; o resto continua igual.
+
+---
+
+## Capítulo 7 — Ver para entender: o visualizador
+
+Números do simulador dizem *que* algo está errado; ver a partida diz *por quê*. O visualizador:
+- desenha bots como cápsulas com rótulo (nome, papel, vida, ação);
+- **interpola** entre passos (a lógica anda a 10 Hz, a tela a 60 Hz). Guarda a posição anterior e mistura pela fração do passo;
+- não interpola quando a distância salta, porque isso é um reaparecimento;
+- tem pausa, velocidade, câmera que segue um bot e vista de cima.
+
+Para os testes automáticos no navegador headless, a página expõe ganchos (`window.__sab`). O teste avança a partida chamando `passo()` diretamente, sem esperar o tempo real.
+
+---
+
+## Capítulo 8 — Medir antes de ajustar
+
+`npm run simular -- 200` roda 200 partidas e resume vitórias, motivos, mortes, entradas usadas e causas de morte. Os ajustes deste projeto saíram daí, não de intuição. Casos reais:
+
+**1. O laser que nunca disparava.** A simulação mostrou 2 mortes por laser em 40 partidas.
+- *Primeira causa:* a 5 m/s, o bot anda 0,5 m por passo, e o teste "está a menos de 0,45 m da linha?" pulava a faixa. Correção: testar se o **segmento percorrido no passo cruza** o laser.
+- *Segunda causa:* mesmo assim um laser nunca disparava. Um script contou quantos atacantes passavam perto de cada laser: zero, porque ninguém usava aquele trecho do anel. O laser foi movido para o corredor que a rota de fato usa.
+
+> Lição: quando um número parece errado, separe "o código está errado" de "os dados estão errados". Foram as duas coisas.
+
+**2. Atacantes atirando em câmeras no meio do tiroteio.** Eles miravam o "alvo visível mais próximo", objeto ou pessoa. Passaram a priorizar pessoas.
+
+**3. A escopeta fraca (capítulo 9).**
+
+**A ferramenta de diagnóstico mais útil foi um contador por estado:** "quem matou quem, e o que cada um estava fazendo". Por exemplo, "defensor em espera matou 9, morreu 38". Essa linha mostra o defeito melhor que qualquer taxa de vitória.
+
+> **Lição:** uma taxa de vitória de 50% não prova que está tudo certo; pode ser dois erros se cancelando. Instrumente o *mecanismo*, não só o resultado.
+
+---
+
+## Capítulo 9 — Cobertura e posições de espera
+
+### Por que bots táticos precisam disso
+
+Na primeira versão, os bots paravam onde viam o inimigo e trocavam tiros no meio da sala. Defensores morriam mais que atacantes, o que é estranho, porque quem defende deveria ter vantagem de posição. Faltavam duas coisas de jogo tático: **se proteger** e **esperar num bom ângulo**.
+
+### Primeiro, dar ao mundo algo atrás do que se esconder
+
+As salas eram caixas vazias. Adicionamos **móveis** como dados (racks altos, caixotes baixos), com uma restrição verificada pelo construtor: **nenhum móvel pode cortar uma aresta do grafo**. Sem isso, um bot andaria através de um rack. O anel ficou sem caixotes porque ali as arestas cruzam o corredor inteiro. A validação decidiu o design.
+
+### Modelar "estar coberto" como um número
+
+"Está coberto" ou "não está" é binário demais: atrás de uma mureta a cabeça aparece. A modelagem:
+
+> **exposição** = fração de 7 pontos do corpo (pernas, tronco, ombros, cabeça) que o atirador enxerga.
+
+A chance de acerto é multiplicada pela exposição. Atrás de uma mureta, cerca de 3/7 aparecem; atrás de um rack, 0. Com uma só regra saem a cobertura parcial, a total e o "espiar pela quina" (o ponto lateral do ombro aparece, o resto não).
+
+### Deixar o bot sair do grafo
+
+Bons ângulos ficam em cantos e atrás de móveis, não nos nós do grafo. Em vez de encher o grafo de nós, criamos **pontos livres**:
+- o bot anda pelo grafo até um nó **âncora** e faz o último trecho em linha reta até o ponto;
+- para sair, volta em linha reta à âncora;
+- só aceitamos pontos com `andavel` e trajeto com `linhaLivre`.
+
+O grafo continua pequeno e sem mudança; o "último metro" é resolvido localmente. Para isso, o segmento de movimento deixou de guardar só "de nó A para nó B" e passou a guardar **coordenadas**, o que serve aos dois casos.
+
+### Busca de cobertura em combate
+
+A cada cerca de 1,2 s, um bot em tiroteio testa pontos em anéis ao redor (1,2 m a 6,5 m, 12 direções) e pontua: menor exposição às ameaças, mais perto, *mas ainda vendo o inimigo*. Só se move se o ganho for claro (30 pontos percentuais), senão ficaria dançando. Com pouca vida, o critério muda para "ninguém me vê".
+
+Para ficar barata, a busca descarta pelos testes mais baratos primeiro (`andavel`, depois exposição) e só testa o caminho (`linhaLivre`, o mais caro) nos 6 melhores.
+
+### Posições de espera: pré-calcular o que não muda
+
+Onde vale a pena esperar numa sala não depende da partida; depende do mapa. Então é calculado **uma vez**, no início: para cada sala, uma grade de pontos a cada 0,75 m, cada um com uma nota.
+
+**A primeira versão errou, e o erro ensinou.** A nota premiava "ver uma porta a meia distância, encostado, fora do eixo dela". O diagnóstico do capítulo 8 mostrou que quem esperava matava 9 e morria 38. O bot olhava uma porta e ficava de **costas para a outra**: cada sala tem duas.
+
+A segunda versão pergunta "o que se vê daqui?" (portas e o spot) e procura o **leque de 100°** que cobre o máximo. O bot olha para o meio do leque. Resultado: 45 abates contra 39 mortes.
+
+> **Lição:** a primeira modelagem de "posição boa" refletia uma intuição incompleta. Só a medição mostrou o que faltava.
+
+### O efeito cascata no equilíbrio
+
+Com cobertura e esperas, os atacantes passaram a **vencer** 65%, o contrário do esperado. Investigando: as âncoras usavam escopeta, e com os números antigos ela dava cerca de um quarto do dano por segundo do fuzil a 7 m, justamente a distância das esperas. Antes, isso ficava escondido, porque as âncoras andavam de um lado para o outro.
+
+O ajuste da escopeta foi feito por varredura (90 → 140 → 120 → 100 → 110), com 200 partidas por valor. O resultado é muito sensível: um único número moveu a vitória em 30 pontos.
+
+> **Lição:** uma mudança de comportamento expõe desequilíbrios que já existiam. Ajuste uma coisa por vez e use amostras grandes (200 ou mais); com 40 partidas, a variação aleatória engana.
+
+---
+
+## Capítulo 10 — O jogador entra: trocar o cérebro de um agente
+
+Até aqui, dez bots jogavam sozinhos. Agora um deles passa a ser você. Graças ao capítulo 6, a pergunta certa não é "como colocar um jogador no jogo", e sim **"quais partes do agente passam a vir do teclado?"**
+
+### O que muda e o que não muda
+
+| Parte | Bot | Jogador |
+|---|---|---|
+| Decidir para onde ir | `bots.js` | teclado |
+| Mover | o núcleo anda pelo grafo | `Player` do Pátio 7 (física com colisão) **escreve** a posição no agente |
+| Mirar e atirar | fórmula de chance | raio de verdade contra as cápsulas |
+| Abrir porta, sabotar, reparar | o bot pede a ação | o jogador **pede a mesma ação** apertando E |
+| Tempo de tranca, ruído, alerta, dano, morte, reaparecimento, vitória | núcleo | **núcleo** (não muda nada) |
+
+A implementação no núcleo é uma marca, `a.humano = true`, e meia dúzia de métodos pequenos:
+
+```js
+tornarHumano(a)                       // o núcleo para de mover e decidir por ele
+moverHumano(a, x, y, z, yaw, movendo) // a interface escreve a posição a cada quadro
+iniciarAcao(a, { tipo: 'abrir', porta })   // mesmas regras que o bot usa
+contribuir(a, spot, 1 / etapas)       // uma etapa do minigame resolvida
+```
+
+O passo da partida ganhou uma linha:
+
+```js
+if (a.humano) { this.#acao(a, dt); continue; } // posição e tiros vêm de fora
+```
+
+Os timers de ação (tranca, reparo) continuam correndo no núcleo. Por isso hackear uma porta faz o mesmo barulho e dispara o mesmo alerta, seja quem for que hackeia. **Regra escrita uma vez vale para todos.** Para isso foi preciso tirar de dentro do movimento o trecho "começar a abrir uma porta" e transformá-lo num método (`#comecarAbrir`), que o bot e o jogador chamam.
+
+> **Lição:** quando um segundo "cliente" precisa da mesma regra, extraia a regra para um lugar só, em vez de copiar. Aqui o segundo cliente foi o jogador; no futuro será o servidor de rede.
+
+### A física do jogador mora fora do núcleo
+
+O núcleo trabalha em passos de 0,1 s e não tem colisão fina: os bots andam por um grafo validado. O jogador precisa de colisão de verdade a 60 quadros por segundo. Em vez de pôr física no núcleo, o `Player` do Pátio 7 (cápsula contra o BVH do mapa) roda na interface e só **informa** a posição.
+
+Isso é uma inversão de autoridade aceitável **porque o jogo é local**. Num jogo em rede, o servidor não pode confiar na posição que o cliente manda (é assim que nascem os teleportes trapaceiros). Esse problema fica registrado para a etapa de rede: lá, o servidor terá de validar o movimento.
+
+### Portas: colisão que muda durante a partida
+
+O BVH do mapa é estático. Uma porta trancada precisa bloquear e, depois de aberta, deixar passar. A solução foi um **colisor composto**. O `Player` só chama `bvh.shapecast(...)`, então basta lhe entregar um objeto que repassa a chamada ao mapa e a cada porta ainda fechada:
+
+```js
+this.colisor = { bvh: { shapecast: (cb) => {
+  this.grey.bvh.shapecast(cb);
+  for (const d of this.portas) if (!d.pt.aberta) d.bvh.shapecast(cb);
+} } };
+```
+
+Nada no `Player` mudou. Ele nem sabe que existem portas.
+
+> **Lição:** depender de uma interface mínima (aqui, "algo com `shapecast`") permite compor comportamentos sem mexer no código que depende dela.
+
+### Tiro do jogador contra o modelo de chance dos bots
+
+São dois sistemas diferentes convivendo:
+- **Jogador atira em bot:** raio de verdade. Primeiro contra o mapa e as portas (até onde a bala vai), depois contra uma cápsula em cada bot inimigo, **na posição desenhada na tela** (a interpolada, não a do último passo). Se a mira está em cima da cápsula, acerta.
+- **Bot atira no jogador:** a mesma fórmula de chance que os bots usam entre si, incluindo a exposição da cobertura (capítulo 9). O jogador atrás de uma mureta é atingido menos, pelo mesmo motivo que um bot.
+
+Por que não dar balística aos bots também? Porque o que importa para o jogador é a *sensação* (tempo para morrer, ser punido ao ficar exposto), e a fórmula já entrega isso com parâmetros fáceis de ajustar. Se um dia parecer injusto ("morri atrás da parede"), o caminho é mostrar de onde veio o dano, não reescrever o combate dos bots.
+
+### Minigames: progresso do jogo, não tempo
+
+Para o bot, sabotar é esperar `R.minigame[spot]` segundos. Para o jogador, esperar seria tedioso. A modelagem:
+- cada minigame é uma sequência de **etapas**, e cada etapa resolvida contribui com `1/etapas` do spot;
+- errar não tira progresso: custa meio segundo e troca a etapa. A punição é tempo exposto, coerente com a regra "sabotar te deixa vulnerável";
+- o progresso **fica no spot**. Levar tiro fecha o minigame, mas outro atacante (bot ou você mesmo, depois) continua de onde parou;
+- os minigames são puros (`minigames.js`): recebem teclas e devolvem `'etapa'`, `'erro'` ou nada, e se desenham como HTML. Dá para testá-los sem o jogo.
+
+Decidimos **só teclado** por um motivo prático: um minigame com mouse obrigaria a soltar o ponteiro, o que no navegador pausa o jogo (Esc) e quebra o fluxo. Com teclado, o mouse continua preso e o jogador pode largar o minigame e reagir num instante.
+
+O número de etapas foi escolhido para que um jogador ágil leve mais ou menos o mesmo tempo que o bot (10 a 14 s na época; depois, com o pedido de um jogo mais dinâmico, tudo caiu para 75%: bots de 7,5 a 10,5 s e uma etapa a menos em cada minigame. Como os tempos estavam todos em `regras.js` e as etapas em `minigames.js`, a mudança foi de poucos números, conferida com 400 partidas simuladas). Quando houver jogadores de verdade, isso também vira medida: tempo médio por minigame.
+
+### Informação: o que a tela não deve contar
+
+O visualizador foi feito para *ver tudo*: rótulos através de paredes, posições de mina, cones das câmeras. Para o jogador, isso é trapaça. Separamos o que é ferramenta de editor do que é informação de jogo:
+- some: o grafo, os nomes das áreas, os reaparecimentos e os marcadores de editor;
+- o rótulo atravessa paredes só para aliados (como nos jogos táticos);
+- as minas ficam invisíveis para quem ataca; os lasers ficam visíveis, porque são feixes.
+
+> **Lição:** decida explicitamente o que cada lado pode saber. Num jogo tático, informação *é* o recurso principal: câmera, barulho, alerta, laser. Um rótulo vazando pela parede apagaria metade das mecânicas.
+
+### Testar um jogo de mouse e teclado sem mãos
+
+Um navegador sem janela não consegue prender o mouse. Por isso:
+- a página expõe `passoJogador(segundos)`, que roda a lógica do jogador em passos fixos, sem desenhar;
+- o teste liga `input.locked = true` e escreve diretamente nas teclas (`input.keys.add('KeyW')`, `input.justPressed.add('KeyE')`);
+- para o minigame, o teste lê o código mostrado e "digita" as letras.
+
+O primeiro teste da porta falhou, e não por causa da porta. O jogador foi colocado 0,5 m abaixo do piso da rampa, caiu do mapa e foi levado de volta à origem. **Antes de culpar o código, desconfie do teste.** Com a altura certa, a porta segurou o jogador a 0,35 m da face (o raio do corpo) e deixou passar depois de aberta.
+
+### Adendo: "o jogador não consegue correr"
+
+O primeiro relato depois de jogar foi esse. Antes de mexer, medimos com um teste:
+- andar: 5,4 m/s;
+- correr com o Shift esquerdo: 8,8 m/s.
+
+**Correr funcionava.** O problema era de percepção, com três causas:
+1. **O jogador andava mais devagar que os bots.** Ele usava a velocidade do Pátio 7 (5,2 m/s), e os bots trotam a 6,5 m/s. Correndo, mal se passava deles.
+2. **O Shift direito era ignorado.**
+3. **Nada na tela mostrava que você estava correndo.**
+
+As correções:
+- o `Player` aceita velocidades próprias (`player.speeds`), sem mudar o Pátio 7. No modo Sabotagem, andar usa o **mesmo ritmo dos bots**, tirado do mapa (`ritmo.andar × velocidade`), e correr é 45% mais rápido;
+- os dois Shifts funcionam;
+- a visão abre 9° enquanto se corre.
+
+> **Lição:** o relato do jogador descreve uma *sensação*, não necessariamente um bug. Meça primeiro, depois procure a causa da sensação. Aqui ela estava numa inconsistência entre dois números que viviam em arquivos diferentes (`config.js` do Pátio e `regras.js` da Sabotagem). Agora os dois vêm da mesma fonte.
+
+## Capítulo 11 — Bots que miram como gente
+
+O relato veio de quem jogou: "os bots estão um pouco apelões". A suspeita estava certa, e o motivo ficou claro olhando o modelo antigo. O bot via você, esperava de 0,25 a 0,55 s e passava a acertar com uma chance fixa por tiro. Ele não precisava virar, não errava mais no primeiro tiro do que no décimo e não sentia recuo. Contra outro bot isso era justo, porque os dois lados tinham o mesmo superpoder. Contra um humano, era um aimbot com atraso.
+
+### Pensar no que torna a mira humana difícil
+
+Em vez de simplesmente baixar a precisão (o que só deixa o bot "ruim" de um jeito estranho, errando tiros fáceis), a pergunta foi: **o que limita um humano?** Cada resposta virou um mecanismo pequeno, com um número próprio:
+
+1. **Virar o mouse leva tempo.** O bot tem um `yaw` de verdade e gira no máximo N graus por segundo. Ele só atira quando a mira está a até 7° do alvo. Isso cria uma mecânica de graça: pegar alguém pelas costas passa a valer.
+2. **A mira assenta.** Logo depois de achar o alvo, a precisão começa baixa e sobe até o máximo em cerca de um segundo. Guardamos `miraDesde` quando o alvo muda.
+3. **Spray e recuo.** Cada tiro soma um "spray" que derruba a precisão; ele se recupera com o tempo. O bot solta o gatilho quando o spray passa de um limite que depende da distância. Perto, ele "segura o botão"; longe, dá tiros curtos. É o que um bom jogador faz.
+4. **Velocidade angular, não velocidade.** Para quem mira, o difícil não é o alvo rápido, é o alvo que *cruza a tela* rápido. Dividir a velocidade lateral pela distância resolve: correr de lado a 8 m confunde muito, a 40 m quase nada.
+5. **Susto.** Levar tiro atrapalha por um instante. Isso premia quem atira primeiro, que é a regra de ouro dos jogos táticos.
+6. **Distância pesa mais.** A queda de precisão por metro dobrou nas armas automáticas. A escopeta ganhou alcance máximo.
+
+Repare que cada mecanismo é um número em `regras.js`, e não um `if` espalhado pelo código. É isso que torna o passo seguinte possível.
+
+### Dificuldade = um conjunto de números, não um modo de jogo
+
+Com os mecanismos acima, a dificuldade virou uma tabela (`REGRAS.habilidade`): reação, velocidade de giro, tempo para assentar, precisão inicial e multiplicador final, para fácil, normal e difícil. O núcleo só pergunta "qual habilidade vale para este tiro?" (`#hab(alvo)`).
+
+Uma decisão importante: **a dificuldade só vale para tiros de bot contra o humano.** Bot contra bot usa sempre a linha `base`. Se a dificuldade mudasse o confronto entre bots, escolher "fácil" mudaria quem vence a rodada, e as 200 partidas simuladas deixariam de dizer alguma coisa sobre o equilíbrio. Assim, a escolha muda a *sua* experiência sem mexer no jogo dos outros nove.
+
+Para conferir que os três níveis são diferentes de verdade, fizemos um teste de duelo no Node: um patrulha parado e o jogador a 8 ou 25 m, parado ou correndo de lado, 300 vezes cada. O tempo para morrer vai de 1,2 s (difícil, perto e parado) a 4,6 s (fácil, longe e correndo). E o fácil fica sempre perto de 1,8× o difícil, uma progressão sentida sem que o fácil vire um alvo de treino.
+
+### O efeito colateral que ninguém pediu
+
+Depois da mudança, a simulação acusou atacantes com 67% das vitórias. O primeiro palpite foi a escopeta dos defensores, que sofre com "mira que assenta". Demos a ela uma precisão inicial mínima e... nada mudou. **O palpite estava errado, e a medida mostrou isso em um minuto.**
+
+A causa real era mais estrutural. Os defensores vencem por N mortes. Com uma mira mais humana, os tiroteios duram mais, então há **menos mortes por minuto**, e o N = 20 ficou longe demais dentro dos 5 minutos. A variável certa a ajustar não estava na mira, e sim na regra de vitória. Uma varredura rápida (N = 16, 17, 20) achou o equilíbrio em 17: atacantes 49%, defensores 51%.
+
+> **Lição:** uma mudança local (mira) pode deslocar uma taxa global (mortes por minuto), e o ajuste certo é na regra que depende dessa taxa. Por isso a simulação em massa vale tanto: ela mede o efeito no jogo inteiro, não só no duelo que você mudou.
+
+> **Lição 2:** "mais humano" quase nunca é "menos preciso". É ter *limitações com estrutura*, que o jogador consegue perceber e explorar: flanquear, atirar primeiro, correr de lado perto do inimigo, trocar de alvo para fazê-lo re-mirar.
+
+### Adendo: "o tempo para sabotagem ainda está alto"
+
+Antes de cortar números no escuro, medimos **os dois lados**. O tempo dos bots está em `regras.js`. O do jogador não estava em lugar nenhum: depende de quantas teclas cada minigame pede e de quanto ele obriga a esperar. Escrevemos então um jogador simulado com tempo de leitura, tempo por tecla, taxa de erro e, no cofre, erro de tempo ao apertar. Ele joga os próprios minigames milhares de vezes.
+
+O resultado mostrou o que nenhuma tabela mostrava. **O minigame mais lento era o de energia, e não por dificuldade, mas por espera:** o jogador passava 7 s só olhando as luzes acenderem. Cortar o tempo dos bots sem mexer nisso deixaria o humano ainda mais para trás. Cortamos os dois até o jogador médio simulado empatar com o bot, em cerca de 5 s.
+
+Sabotar mais rápido empurrou o equilíbrio para os atacantes, de novo. Desta vez, em vez de mexer só no N, comparamos quatro variantes. Duas davam ~50%, mas uma encurtava a rodada (N menor) e a outra criava um cabo de guerra (mais reparos). **Quando duas soluções empatam no número, escolha pela partida que cada uma produz.**
+
+### Adendo: "não tá dando para cair aqui"
+
+O relato veio com uma foto da boca do bueiro. A regra da escada era "dentro do poço, W sobe, S desce e sem tecla você flutua". Parece razoável para quem **já está** na escada. Mas quem chega por cima anda com W, e W significava subir: o jogador cruzava o buraco boiando.
+
+O erro é de projeto, não de física: a mesma tecla precisa significar "andar para dentro" em cima e "subir" embaixo. A solução usada em muitos FPS é deixar o **olhar** desempatar: dentro do poço você escorrega para baixo, e só sobe segurando W **e olhando para cima**. Um aviso na tela ensina isso no fundo do poço.
+
+Por que os testes não pegaram? A simulação usa o grafo de navegação, e os bots nunca passam pela física do jogador. E os testes do jogador começavam na porta e no spot, nunca entravam pelo bueiro.
+
+> **Lição:** o que só o humano usa só o humano testa. Cada entrada do mapa precisa de um teste de "entrar andando", do jeito que alguém faria de verdade.
+
+## Checklist de arquitetura (até aqui)
+
+- [x] Regras escritas antes do código, ideias recusadas registradas.
+- [x] Lógica pura separada do desenho; roda no Node.
+- [x] Passo fixo + semente = partidas reproduzíveis.
+- [x] Mapa como dados, com validação automática.
+- [x] Grafo de navegação com custo em tempo e função de custo por agente.
+- [x] O que o bot sabe separado do que é verdade.
+- [x] Núcleo (regras) separado de cérebro (táticas).
+- [x] Simulação em massa + diagnóstico por mecanismo.
+- [x] Humano assumindo um agente (capítulo 10).
+- [x] Mira dos bots com limites humanos; dificuldade como tabela de números (capítulo 11).
+- [ ] Tablet do Operador.
+- [ ] Servidor de partida em rede.

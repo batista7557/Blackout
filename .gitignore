@@ -1,0 +1,5 @@
+node_modules/
+dist/
+
+# pacotes originais (957 MB); os convertidos ficam em public/assets
+/Assets/

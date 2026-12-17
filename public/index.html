@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pátio 7 — FPS de teste</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5' fill='none' stroke='%23e8c060' stroke-width='2'/><circle cx='8' cy='8' r='1.5' fill='%23e8c060'/></svg>" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/",
+        "three-mesh-bvh": "./vendor/three-mesh-bvh/index.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="hud" class="hidden">
+    <div id="crosshair"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i></div>
+    <div id="hitmarker"></div>
+    <div id="damage"></div>
+    <div id="top">
+      <div><span class="label">ONDA</span> <b id="wave">1</b></div>
+      <div><span class="label">INIMIGOS</span> <b id="left">0</b></div>
+      <div><span class="label">PONTOS</span> <b id="score">0</b></div>
+    </div>
+    <div id="health">
+      <span class="label">VIDA</span>
+      <div class="bar"><div id="healthFill"></div></div>
+      <b id="healthNum">100</b>
+    </div>
+    <div id="ammo">
+      <div id="weaponName">Pistola</div>
+      <div><b id="mag">12</b><span id="reserve">/ 72</span></div>
+      <div id="slots"></div>
+    </div>
+    <div id="message"></div>
+    <div id="fps"></div>
+  </div>
+
+  <div id="overlay">
+    <div class="panel">
+      <h1>PÁTIO 7</h1>
+      <p class="sub">FPS de teste — sobreviva às ondas de drones-sentinela</p>
+      <div id="loading">
+        <div class="bar"><div id="loadFill"></div></div>
+        <span id="loadText">Carregando assets…</span>
+      </div>
+      <div id="result" class="hidden"></div>
+      <div id="classes" class="hidden"></div>
+      <button id="play" class="hidden">CLIQUE PARA JOGAR</button>
+      <div class="controls">
+        <div><kbd>W A S D</kbd> mover</div>
+        <div><kbd>Mouse</kbd> mirar / <kbd>Botão esq.</kbd> atirar</div>
+        <div><kbd>Botão dir.</kbd> mira (ADS)</div>
+        <div><kbd>Shift</kbd> correr &nbsp; <kbd>Espaço</kbd> pular</div>
+        <div><kbd>R</kbd> recarregar &nbsp; <kbd>1-2</kbd>/<kbd>Scroll</kbd>/<kbd>Q</kbd> armas</div>
+        <div><kbd>Esc</kbd> pausar &nbsp; <kbd>P</kbd> pixelado on/off</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

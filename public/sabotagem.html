@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sabotagem — protótipo</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/",
+        "three-mesh-bvh": "./vendor/three-mesh-bvh/index.js"
+      }
+    }
+  </script>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #e8e4d8; font: 13px Consolas, "Courier New", monospace; }
+    #tela { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+    .oculto { display: none !important; }
+    #ajuda, #local { position: fixed; left: 10px; background: #000b; padding: 8px 10px; border: 1px solid #ffffff22; line-height: 1.7; }
+    #ajuda { top: 10px; }
+    #local { bottom: 10px; }
+    #painel { position: fixed; right: 10px; top: 10px; width: 380px; max-height: calc(100vh - 20px); overflow: auto; background: #000c; padding: 10px 14px; border: 1px solid #ffffff22; line-height: 1.5; }
+    #painel h3 { margin: 0 0 6px; color: #ffd040; letter-spacing: 2px; }
+    #painel table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+    #painel td, #painel th { border-bottom: 1px solid #ffffff1a; padding: 3px 4px; text-align: left; }
+    #painel .erro { color: #ff6050; } #painel .aviso { color: #e0b040; } #painel .ok { color: #70e070; }
+    #painel .legenda { font-size: 12px; opacity: 0.85; }
+    kbd { display: inline-block; padding: 0 4px; border: 1px solid #ffffff55; border-bottom-width: 2px; font: inherit; font-size: 11px; background: #ffffff12; }
+    b.on { color: #70e070; }
+    #inicio { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #000c; padding: 16px 26px; border: 1px solid #ffd04066; font-size: 16px; pointer-events: none; text-align: center; }
+    #hud { position: fixed; left: 50%; top: 8px; transform: translateX(-50%); text-align: center; pointer-events: none; }
+    #hud .placar { display: flex; gap: 18px; align-items: center; justify-content: center; background: #000b; padding: 4px 14px; border: 1px solid #ffffff22; font-size: 14px; }
+    #hud .atk { color: #ff9a70; } #hud .def { color: #80b0ff; }
+    #hud .relogio { font-size: 22px; color: #fff; min-width: 70px; }
+    #hud .sub { background: #0008; padding: 2px 10px; font-size: 12px; margin-top: 2px; }
+    #hud .spots { display: flex; gap: 6px; justify-content: center; margin-top: 4px; }
+    #hud .spot { background: #000b; padding: 3px 8px; border: 1px solid #ffffff33; font-size: 11px; min-width: 110px; }
+    #hud .spot.sabotando { border-color: #ffa020; color: #ffc060; } #hud .spot.sabotado { border-color: #ff3030; color: #ff7060; background: #400c; }
+    #hud .fim { margin-top: 14px; font-size: 26px; padding: 12px 24px; background: #000d; border: 2px solid; letter-spacing: 2px; }
+    #hud .fim.atk { color: #ff9a70; border-color: #ff6a3d; } #hud .fim.def { color: #80b0ff; border-color: #3d8bff; }
+    #log { position: fixed; right: 10px; bottom: 10px; width: 400px; background: #000b; padding: 6px 10px; border: 1px solid #ffffff22; font-size: 12px; line-height: 1.5; pointer-events: none; }
+    #log span { opacity: 0.6; } #log .alerta, #log .sabotado { color: #ffb040; } #log .reparo { color: #70e070; }
+    #log .morteAtk { color: #a0c4ff; } #log .morteDef { color: #ffb090; } #log .fim { color: #fff; font-weight: bold; }
+    /* ---- jogador ---- */
+    #fps { position: fixed; inset: 0; pointer-events: none; }
+    #fpsDano { position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 45%, #b0101099 100%); opacity: 0; }
+    #fpsMira { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px; }
+    #fpsMira::before, #fpsMira::after { content: ''; position: absolute; background: #fffc; box-shadow: 0 0 0 1px #0008; }
+    #fpsMira::before { left: 6px; top: 0; width: 2px; height: 14px; } #fpsMira::after { top: 6px; left: 0; height: 2px; width: 14px; }
+    #fpsHit { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px; opacity: 0; transform: rotate(45deg); border: 2px dashed #fff; border-radius: 3px; }
+    #fpsHit.show { opacity: 0.9; } #fpsHit.kill { border-color: #ff4030; }
+    #fpsBaixo { position: absolute; left: 16px; bottom: 16px; background: #000b; padding: 8px 12px; border: 1px solid #ffffff22; min-width: 240px; }
+    #fpsVidaBarra { height: 10px; background: #3a1414; margin: 4px 0; } #fpsVida { height: 100%; background: #e04a3a; width: 100%; }
+    #fpsVidaNum { font-size: 22px; font-weight: bold; }
+    #fpsDireita { position: absolute; right: 16px; bottom: 16px; background: #000b; padding: 8px 12px; border: 1px solid #ffffff22; text-align: right; }
+    #fpsMun { font-size: 22px; } #fpsSlots span { margin-left: 8px; opacity: 0.7; font-size: 11px; }
+    #fpsPapel { font-size: 11px; opacity: 0.7; }
+    #fpsAviso { position: absolute; left: 50%; top: 62%; transform: translateX(-50%); background: #000c; padding: 6px 14px; border: 1px solid #ffd04066; }
+    #fpsBarra { position: absolute; left: 50%; top: 67%; width: 260px; margin-left: -130px; height: 8px; background: #222; border: 1px solid #ffffff44; }
+    #fpsBarra div { height: 100%; background: #ffd040; width: 0; }
+    #fpsProtegido { position: absolute; left: 50%; top: 56%; transform: translateX(-50%); color: #70e0ff; font-size: 12px; }
+    #fpsMorte { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); font-size: 34px; color: #ff6050; text-align: center; background: #000c; padding: 14px 30px; letter-spacing: 3px; }
+    #fpsMorte small { display: block; font-size: 13px; color: #ddd; letter-spacing: 0; margin-top: 6px; }
+    #fpsMinigame { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 460px; background: #0a1016ee; border: 2px solid #ffa020; padding: 14px 20px; text-align: center; }
+    #fpsMinigame.erro { border-color: #ff3030; background: #300a0aee; }
+    #fpsMinigame h3 { margin: 0 0 4px; color: #ffa020; letter-spacing: 3px; }
+    .mg-ajuda, .mg-sub { font-size: 12px; opacity: 0.8; margin: 6px 0; }
+    .mg-codigo span, .mg-disj span { display: inline-block; width: 46px; height: 52px; line-height: 52px; margin: 6px 4px; font-size: 30px; border: 2px solid #ffffff44; background: #ffffff0c; }
+    .mg-codigo span.ok { border-color: #50e070; color: #50e070; }
+    .mg-disj span.aceso { background: #ffd040; color: #000; border-color: #ffd040; }
+    .mg-barra { position: relative; height: 26px; background: #ffffff12; border: 1px solid #ffffff44; margin: 14px 0; }
+    .mg-barra .zona { position: absolute; top: 0; bottom: 0; background: #40c060aa; }
+    .mg-barra .ponteiro { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1px; background: #fff; }
+    .mg-prog { height: 6px; background: #333; margin-top: 10px; } .mg-prog div { height: 100%; background: #ff3030; }
+    #menuJogo, #pausa { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #000e; border: 1px solid #ffd04066; padding: 18px 24px; text-align: center; }
+    #menuJogo h2 { margin: 0 0 4px; color: #ffd040; letter-spacing: 3px; }
+    #menuPapeis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; text-align: left; }
+    .papel { width: 250px; padding: 10px 12px; border: 1px solid #ffffff33; cursor: pointer; background: #ffffff08; }
+    .papel:hover { background: #ffffff1a; } .papel.atk { border-left: 4px solid #ff6a3d; } .papel.def { border-left: 4px solid #3d8bff; }
+    .papel .pt { font-size: 16px; margin-bottom: 4px; } .papel .pd { font-size: 12px; opacity: 0.8; }
+    #menuDificuldade { margin: 0 0 12px; font-size: 13px; } #menuDificuldade span { opacity: .8; margin-right: 6px; }
+    .dif { display: inline-block; padding: 4px 12px; margin: 0 3px; border: 1px solid #ffffff33; cursor: pointer; background: #ffffff08; }
+    .dif:hover { background: #ffffff1a; } .dif.sel { border-color: #ffd040; color: #ffd040; background: #ffd04018; }
+    #pausa { font-size: 15px; line-height: 1.8; }
+    body.jogando #log { bottom: 110px; width: 330px; opacity: 0.85; }
+    #mira { position: fixed; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="tela"></canvas>
+  <div id="mira"></div>
+  <div id="ajuda"></div>
+  <div id="local"></div>
+  <div id="painel"></div>
+  <div id="fps" class="oculto">
+    <div id="fpsDano"></div>
+    <div id="fpsMira"></div><div id="fpsHit"></div>
+    <div id="fpsProtegido">protegido ao reaparecer</div>
+    <div id="fpsAviso" class="oculto"></div>
+    <div id="fpsBarra" class="oculto"><div></div></div>
+    <div id="fpsMinigame" class="oculto"></div>
+    <div id="fpsMorte" class="oculto"></div>
+    <div id="fpsBaixo"><div id="fpsPapel"></div><span id="fpsVidaNum">100</span> vida<div id="fpsVidaBarra"><div id="fpsVida"></div></div></div>
+    <div id="fpsDireita"><div id="fpsArma"></div><div id="fpsMun"></div><div id="fpsSlots"></div></div>
+  </div>
+  <div id="menuJogo" class="oculto">
+    <h2>ENTRAR NA PARTIDA</h2>
+    <div>Você assume o lugar de um bot. Os outros nove continuam jogando.</div>
+    <div id="menuPapeis"></div>
+    <div id="menuDificuldade"></div>
+    <div style="font-size:12px;opacity:.8;line-height:1.7">
+      <kbd>WASD</kbd> andar · <kbd>Shift</kbd> correr · mouse mira e atira · botão direito mira pela alça · <kbd>R</kbd> recarregar · <kbd>1</kbd>/<kbd>2</kbd> armas<br>
+      <kbd>E</kbd> interagir: segurar para hackear/arrombar e reparar; no spot abre o minigame (<kbd>Q</kbd> sai) · <kbd>Esc</kbd> pausa · <kbd>J</kbd> trocar de papel
+    </div>
+    <div id="menuStatus" style="color:#ffd040;margin-top:6px"></div>
+  </div>
+  <div id="pausa" class="oculto"><b>PAUSADO</b><br>clique na tela para continuar<br><kbd>J</kbd> trocar de papel (nova partida) · <kbd>P</kbd> sair e assistir só bots</div>
+  <div id="hud" class="oculto"></div>
+  <div id="log" class="oculto"></div>
+  <div id="inicio">Clique na tela para controlar a câmera<br><small>Esc solta o mouse</small></div>
+  <script type="module" src="./src/sab/main.js"></script>
+</body>
+</html>
