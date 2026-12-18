@@ -1,7 +1,7 @@
 {
-  "name": "patio7-fps-teste",
+  "name": "blackout",
   "version": "0.1.0",
-  "description": "FPS de teste para web (Three.js) usando os assets em /Assets",
+  "description": "Blackout: jogo tático de sabotagem 5 contra 5 contra bots (Three.js); nasceu do FPS Pátio 7",
   "scripts": {
     "assets": "node scripts/convert-assets.mjs",
     "start": "node server.mjs",

@@ -382,7 +382,9 @@ function atualizarHud() {
     <div class="sub">baixas atacantes <b>${p.mortes.atk}/${p.R.nMortes}</b> · baixas defensoras <b>${p.mortes.def}</b> · velocidade ${jogo.vel}×${jogo.pausado ? ' · <b>PAUSADO</b>' : ''} · semente ${jogo.seed}${seg}</div>
     <div class="spots">${spots}</div>
     ${p.fim ? `<div class="fim ${p.fim.vencedor}">${p.fim.vencedor === 'atk' ? 'ATACANTES' : 'DEFENSORES'} VENCEM — ${p.fim.motivo}<br><small><kbd>J</kbd> jogar de novo · <kbd>P</kbd> só bots</small></div>` : ''}`;
-  $('log').innerHTML = p.eventos.slice(-14).map((e) => {
+  // jogando, só o que o seu time pode saber; assistindo, tudo
+  const meu = jogo.humano ? humano.a.time : null;
+  $('log').innerHTML = p.eventos.filter((e) => !meu || !e.para || e.para === meu).slice(-14).map((e) => {
     const t = `${Math.floor(e.t / 60)}:${String(Math.floor(e.t % 60)).padStart(2, '0')}`;
     return `<div class="ev ${NOME_TIPO[e.tipo] ?? ''}"><span>${t}</span> ${e.texto}</div>`;
   }).join('');

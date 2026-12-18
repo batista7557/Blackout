@@ -1,6 +1,6 @@
-# Sabotagem — documento de design
+# Blackout — documento de design
 
-Nome provisório. Estado: **pré-produção**. Existem o mapa em bloco, o núcleo da partida, os bots (com cobertura e posições de espera) e o jogador humano com minigames de teclado (`sabotagem.html`: tecla J para jogar, P para assistir). O tablet do Operador ainda não foi feito. O raciocínio por trás de cada decisão está em [TUTORIAL.md](TUTORIAL.md).
+O jogo se chama **Blackout**; "Sabotagem" continua sendo o nome do modo e da mecânica principal. Estado: **pré-produção**. Existem o mapa em bloco, o núcleo da partida, os bots (com cobertura e posições de espera) e o jogador humano com minigames de teclado (`sabotagem.html`: tecla J para jogar, P para assistir). O tablet do Operador ainda não foi feito. O raciocínio por trás de cada decisão está em [TUTORIAL.md](TUTORIAL.md).
 
 ## 1. Visão
 
@@ -167,7 +167,7 @@ O núcleo não usa three.js e usa uma semente, então a mesma semente reproduz a
 
 **Como o núcleo funciona** (passo fixo de 0,1 s):
 - **Movimento:** pelo grafo de navegação. A duração de cada aresta é o custo dela dividido pela velocidade do papel. Os atacantes param em trancas fechadas para hackear ou arrombar, o que faz barulho e alerta os defensores; a porta fica aberta depois. Os defensores passam pelas trancas livremente.
-- **Visão:** cone de 120°, 60 m de alcance, e qualquer coisa a até 3 m é vista. A linha de visão é testada contra o mapa real (`mapa.visao`). O time compartilha o que vê por 10 s. As câmeras marcam atacantes para todos os defensores.
+- **Visão:** cone de 120°, 60 m de alcance, e qualquer coisa a até 3 m é vista. A linha de visão é testada contra o mapa real (`mapa.visao`) e contra as portas ainda fechadas, que param visão e tiro de todos (bots, câmeras, torreta, drone e jogador). O defensor pode parar no vão de uma porta fechada: aí a porta não bloqueia, para os dois lados. O time compartilha o que vê por 10 s. As câmeras marcam atacantes para todos os defensores.
 - **Audição:** tiro, hack, cadeado, escada e explosão têm raio de ruído. Quem ouve recebe uma "pista" da posição.
 - **Combate:** cada bot mira o inimigo visível mais próximo; os atacantes preferem pessoas a objetos. Há um tempo de reação de 0,25 a 0,55 s, e a chance de acerto cai com a distância e com o alvo em movimento. *(Substituído pelo modelo de mira da seção 15: virar leva tempo, a mira assenta, rajadas com recuo e dificuldade escolhível.)*
 - **Morte e reaparecimento:** o atacante volta após 6 s num ponto aleatório da superfície; o defensor volta após 4,5 s no quartel; os dois ficam 2 s protegidos. **Mortes por torreta, mina e laser contam no N.**
@@ -292,7 +292,7 @@ Você assume o lugar do bot daquele papel, e os outros nove continuam jogando. O
 | Âncora | escopeta e Colt Python |
 | Patrulha | M4 e USP |
 
-As armas são as do Pátio 7. O tiro do jogador é um raio de verdade contra as cápsulas dos bots, e acerto na cabeça vale ×1,8. A Glock silenciada é ouvida a 10 m, e não a 45 m como as outras.
+As armas são as do Pátio 7. O tiro do jogador é um raio de verdade contra a hitbox dos personagens (seção 17), e acerto na cabeça vale ×1,8. A Glock silenciada é ouvida a 10 m, e não a 45 m como as outras.
 
 **Minigames** (todos no teclado, para o mouse continuar preso ao jogo):
 
@@ -320,7 +320,26 @@ Cada etapa vale 1/etapas da sabotagem. Errar não tira progresso: bloqueia por m
 - a morte mostra a contagem e o jogador volta no quartel com vida e munição cheias;
 - a partida chega ao fim e mostra o resultado.
 
-**Falta:** tablet do Operador, ruído de passos e agachar, minimapa, indicador da direção de onde veio o dano, sons próprios para hack, alerta e sabotagem, e modelos de personagem no lugar das cápsulas.
+**Direção do dano.** Um arco vermelho em volta da mira aponta de onde veio cada golpe (bot, torreta, drone, mina ou o emissor do laser), relativo para onde se olha, e some em 1,5 s. Várias fontes aparecem juntas. A marca guarda a posição do instante do golpe: não persegue o atirador nem mostra a distância.
+
+**Sons** (sintetizados em `audio.js`; quem decide o que tocar é `src/sab/avisos.js`):
+
+| Som | Quem ouve | Alcance |
+|---|---|---|
+| Passos próprios | o jogador | — |
+| Passos dos outros bots (aliados e inimigos) | todos | 18 m |
+| Escada, explosão de mina | todos | o raio de ruído do núcleo (14 m e 60 m) |
+| Hack / arrombamento em andamento | todos | o raio de ruído do núcleo (18 m e 40 m) |
+| Sabotagem / reparo em andamento | todos | 14 m |
+| Sirene de sabotagem (repete no máximo a cada 8 s por spot) | só defensores | mapa todo |
+| Bipe de invasão (porta forçada, laser, mina) | só defensores | mapa todo |
+| Spot sabotado ou reparado; fim de rodada | todos (tom muda se é bom ou ruim para o seu time) | mapa todo |
+
+Os sons com lugar têm lado (estéreo) e volume pela distância; atrás de parede ou porta fechada ficam abafados. O estéreo não distingue frente de trás. **Vantagem só do jogador:** ele ouve passos e sabotagem ou reparo em andamento, abafados mas através de parede. Os bots não têm esses ruídos (o núcleo não os gera), então não reagem a eles.
+
+Um golpe vindo de menos de 1 m (mina sob o pé) não cria arco, só o clarão. O registro de eventos, para quem joga, omite o que é do outro time (porta aberta, câmera avistou, Operador assumiu).
+
+**Falta:** tablet do Operador, agachar e passos como ruído que os bots ouvem, e minimapa. Os modelos de personagem estão na seção 17.
 
 ## 14. Ritmo mais rápido (75% dos tempos)
 
@@ -396,3 +415,30 @@ Pedido seguinte: "o tempo para sabotagem ainda está alto". Medindo os minigames
 
 Escolhemos a última. Baixar só o N equilibrava, mas encurtava a rodada e fazia as mortes decidirem tudo. Com dois reparos por spot, a disputa fica num **cabo de guerra**: o atacante sabota rápido, o defensor corre para consertar e o spot pode cair de novo. Conferência com 400 partidas em duas faixas de sementes: atacantes 46% e 53%, rodada média de 2:02, 5,7 sabotagens e 3,3 reparos por partida.
 
+## 17. Personagens
+
+`src/sab/personagem.js` substitui as cápsulas por um humanoide low-poly montado em código (sem modelos nem clipes): caixas com cor por vértice, um grão de textura sem filtro e sombreamento plano. A geometria é compartilhada entre agentes de mesmo time e papel; cada agente tem só o seu material (pisca na proteção) e cerca de 17 chamadas de desenho.
+
+| Time | Roupa | Destaque (colete, braçadeira, cobertura da cabeça) |
+|---|---|---|
+| Atacantes | marrom | laranja |
+| Defensores | azul-marinho | azul |
+
+| Papel | O que o diferencia |
+|---|---|
+| Assalto | capacete e bolsos no colete; fuzil |
+| Hackeador | capuz, óculos verdes, mochila com antena; submetralhadora |
+| Operador | boné com fone, tela no peito; pistola |
+| Âncora | capacete fechado, ombreiras, membros mais grossos; escopeta |
+| Patrulha | boina, lenço e bandoleira; fuzil |
+
+**Animação** (procedural, no relógio da partida, interpolada entre os passos de 0,1 s):
+- o ciclo das pernas avança pela distância andada, do andar à corrida, com passo para o lado e para trás;
+- cinemática inversa de dois ossos nos joelhos e cotovelos; cada pé assenta no piso debaixo dele (rampas);
+- arma abaixada, em porte na corrida ou erguida na mira (com inclinação vertical), coice e clarão a cada tiro;
+- morte: queda em 0,65 s para o lado que estiver livre de parede; o corpo fica até o reaparecimento;
+- abrir porta, sabotar e reparar: ajoelhado, arma nas costas; no tablet, em pé com o aparelho.
+
+**Pose nova** (agachar, rastejar): entra em `POSTURAS` e o núcleo pede por `a.postura`. Rastejar também vai precisar deitar o tronco e de uma hitbox horizontal.
+
+**Hitbox do tiro do jogador** (sai da pose desenhada): cápsula de raio 0,26 nas pernas, outra de 0,31 no tronco e esfera de 0,18 na cabeça. Antes era uma cápsula única de raio 0,42 e 1,8 m, com "cabeça" sendo tudo acima de 1,45 m: **acertar ficou mais exigente**, sobretudo na cabeça. Quem está ajoelhado agora é um alvo mais baixo para o jogador. O combate entre bots não usa essa hitbox, então o equilíbrio medido pela simulação não muda.

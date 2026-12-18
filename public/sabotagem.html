@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sabotagem — protótipo</title>
+  <title>Blackout</title>
   <script type="importmap">
     {
       "imports": {
@@ -45,6 +45,9 @@
     /* ---- jogador ---- */
     #fps { position: fixed; inset: 0; pointer-events: none; }
     #fpsDano { position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 45%, #b0101099 100%); opacity: 0; }
+    #fpsDirecao { position: absolute; left: 50%; top: 50%; }
+    #fpsDirecao svg { position: absolute; left: -170px; top: -170px; width: 340px; height: 340px; }
+    #fpsDirecao path { fill: #ff3020; stroke: #300; stroke-width: 2; }
     #fpsMira { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px; }
     #fpsMira::before, #fpsMira::after { content: ''; position: absolute; background: #fffc; box-shadow: 0 0 0 1px #0008; }
     #fpsMira::before { left: 6px; top: 0; width: 2px; height: 14px; } #fpsMira::after { top: 6px; left: 0; height: 2px; width: 14px; }
@@ -95,6 +98,7 @@
   <div id="painel"></div>
   <div id="fps" class="oculto">
     <div id="fpsDano"></div>
+    <div id="fpsDirecao"></div>
     <div id="fpsMira"></div><div id="fpsHit"></div>
     <div id="fpsProtegido">protegido ao reaparecer</div>
     <div id="fpsAviso" class="oculto"></div>

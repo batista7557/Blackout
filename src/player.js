@@ -121,11 +121,40 @@ export class Player {
   }
 
   #step(dt) {
-    const bvh = this.level.bvh;
+    const estavaNoChao = this.onGround;
     if (this.onGround) this.velocity.y = Math.max(this.velocity.y, -1);
     this.velocity.y += PLAYER.gravity * dt;
     this.position.addScaledVector(this.velocity, dt);
 
+    const delta = _empurrao.copy(this.#empurrao()); // cópia: #empurrao devolve sempre o mesmo vetor
+    this.onGround = delta.y > Math.abs(dt * this.velocity.y * 0.25);
+
+    // descendo uma rampa o chão "foge" de baixo dos pés: se estava no chão (e não pulou), encosta de novo.
+    // Sem isso o jogador desce a rampa inteira "no ar": não pula, não faz passo e atira com a imprecisão do pulo.
+    if (estavaNoChao && !this.onGround && this.velocity.y <= 0) {
+      _antes.copy(this.position);
+      this.position.add(delta);
+      this.position.y -= Math.hypot(this.velocity.x, this.velocity.z) * dt + 0.001; // cobre rampas de até 45°
+      const apoio = this.#empurrao();
+      // o limiar descarta ruído de ponto flutuante
+      if (apoio.y > 1e-5) { this.position.y += apoio.y; this.onGround = true; this.velocity.y = 0; return; }
+      this.position.copy(_antes); // era uma beirada: segue caindo
+    }
+
+    const offset = Math.max(0, delta.length() - 1e-5);
+    delta.normalize().multiplyScalar(offset);
+    this.position.add(delta);
+
+    if (!this.onGround) {
+      delta.normalize();
+      this.velocity.addScaledVector(delta, -delta.dot(this.velocity));
+    } else {
+      this.velocity.y = 0;
+    }
+  }
+
+  // quanto a cápsula, na posição atual, precisa ser empurrada para sair do cenário
+  #empurrao() {
     // Cápsula em coordenadas de mundo (o colisor já está em espaço de mundo)
     _seg.copy(this.segment);
     _seg.start.add(this.position);
@@ -136,7 +165,7 @@ export class Player {
     _box.min.addScalar(-PLAYER.radius);
     _box.max.addScalar(PLAYER.radius);
 
-    bvh.shapecast({
+    this.level.bvh.shapecast({
       intersectsBounds: (box) => box.intersectsBox(_box),
       intersectsTriangle: (tri) => {
         const distance = tri.closestPointToSegment(_seg, _triPoint, _capPoint);
@@ -150,18 +179,7 @@ export class Player {
     });
 
     const newPos = _newPos.copy(_seg.start).sub(this.segment.start);
-    const delta = _delta.subVectors(newPos, this.position);
-    this.onGround = delta.y > Math.abs(dt * this.velocity.y * 0.25);
-    const offset = Math.max(0, delta.length() - 1e-5);
-    delta.normalize().multiplyScalar(offset);
-    this.position.add(delta);
-
-    if (!this.onGround) {
-      delta.normalize();
-      this.velocity.addScaledVector(delta, -delta.dot(this.velocity));
-    } else {
-      this.velocity.y = 0;
-    }
+    return _delta.subVectors(newPos, this.position);
   }
 
   damage(amount) {
@@ -190,4 +208,6 @@ const _triPoint = new THREE.Vector3();
 const _capPoint = new THREE.Vector3();
 const _newPos = new THREE.Vector3();
 const _delta = new THREE.Vector3();
+const _empurrao = new THREE.Vector3();
+const _antes = new THREE.Vector3();
 const _tmp = new THREE.Vector3();

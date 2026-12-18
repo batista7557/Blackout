@@ -11,6 +11,7 @@ import { Effects } from '../effects.js';
 import { Audio } from '../audio.js';
 import { WEAPONS } from '../config.js';
 import { criarMinigame } from './minigames.js';
+import { Avisos } from './avisos.js';
 
 // kit de armas do jogador por papel (os bots usam o modelo de chance de regras.js)
 export const KITS = {
@@ -20,7 +21,6 @@ export const KITS = {
   patrulha: ['M4', 'USP'],
 };
 const HEADSHOT = 1.8;
-const ALTURA_BOT = 1.8, RAIO_BOT = 0.42; // um pouco maior que a cápsula desenhada: perdoa raspões
 const $ = (id) => document.getElementById(id);
 
 // entrada "muda": usada enquanto o minigame está aberto (as teclas vão para ele)
@@ -43,12 +43,13 @@ export class Humano {
     this.carregado = null;
     this.ativo = false;
     this.portas = [];
-    // colisor composto: mapa + portas ainda fechadas (o Player só chama bvh.shapecast)
+    // colisor composto: mapa + portas ainda fechadas (o Player só chama bvh.shapecast).
+    // O defensor tem a chave: como os bots da defesa, atravessa a porta trancada sem abri-la.
     this.colisor = {
       bvh: {
         shapecast: (cb) => {
           this.grey.bvh.shapecast(cb);
-          for (const d of this.portas) if (!d.pt.aberta) d.bvh.shapecast(cb);
+          for (const d of this.portas) if (!d.pt.aberta && this.a.time === 'atk') d.bvh.shapecast(cb);
         },
       },
     };
@@ -89,6 +90,17 @@ export class Humano {
     this.bloom = 0;
     this.danoFlash = 0;
     this.hitTimer = 0;
+    this.avisos?.limpar();
+    this.avisos = new Avisos({
+      p, a, audio: this.audio, player: this.player, visual: this.visual,
+      // som atrás de parede ou de porta fechada chega abafado
+      abafado: (de, ate) => {
+        const dir = ate.clone().sub(de), d = dir.length();
+        if (d < 1) return false;
+        dir.divideScalar(d);
+        return !!(this.grey.raycast(de, dir, d - 0.3) || this.#raioPortas(de, dir, d - 0.3));
+      },
+    });
     this.visual.idHumano = a.id;
     this.visual.timeHumano = a.time;
     $('fps').classList.remove('oculto');
@@ -99,6 +111,7 @@ export class Humano {
     this.ativo = false;
     if (this.fovBase) { this.camera.fov = this.fovBase; this.camera.updateProjectionMatrix(); }
     this.#fecharMinigame();
+    this.avisos?.limpar();
     this.visual.idHumano = null;
     this.visual.timeHumano = null;
     for (const d of this.portas) d.bvh.geometry.dispose();
@@ -126,12 +139,15 @@ export class Humano {
     this.player.yaw = a.time === 'atk' ? Math.atan2(a.x, a.z) : 0;
     this.weapons.setLoadout(this.kit);
     this.danoFlash = 0;
+    this.avisos?.limparDanos();
   }
 
   // ------------------------------------------------------------------ quadro
   quadro(dt, travado) {
     const p = this.p, a = this.a;
     this.effects.update(dt, innerHeight);
+    // sons e direção do dano: antes do teste de morte (morto também ouve, e vê de onde veio o tiro fatal)
+    this.avisos.quadro(dt, travado);
     // morte e reaparecimento são decididos pela partida
     if (!a.vivo) {
       if (this.vivoAntes) { this.vivoAntes = false; this.#fecharMinigame(); this.player.alive = false; this.audio.hurt(); }
@@ -171,15 +187,14 @@ export class Humano {
   // Descobre o que dá para fazer aqui e mostra o aviso. Portas e reparo: segurar E. Sabotagem: E abre o minigame.
   #oQueFazer() {
     const p = this.p, a = this.a, q = this.player.position;
-    if (a.time === 'atk') {
-      for (const d of this.portas) {
-        if (d.pt.aberta) continue;
-        const ar = d.ar;
-        const dx = Math.max(ar.x0 - q.x, 0, q.x - ar.x1), dz = Math.max(ar.z0 - q.z, 0, q.z - ar.z1);
-        if (Math.hypot(dx, dz) < 1.4 && Math.abs(q.y - ar.piso) < 1.5) {
+    for (const d of this.portas) {
+      if (d.pt.aberta) continue;
+      const ar = d.ar;
+      const dx = Math.max(ar.x0 - q.x, 0, q.x - ar.x1), dz = Math.max(ar.z0 - q.z, 0, q.z - ar.z1);
+      if (Math.hypot(dx, dz) < 1.4 && Math.abs(q.y - ar.piso) < 1.5) {
+          if (a.time === 'def') return { tipo: null, texto: 'Porta trancada: você tem a chave, é só passar' };
           const base = this.dados.ritmo.tranca[d.pt.tranca] * (d.pt.tranca === 'hack' ? (p.R.papeis[a.papel].hack ?? 1) : 1);
           return { tipo: 'abrir', porta: d.pt.id, texto: `Segure <kbd>E</kbd> para ${d.pt.tranca === 'hack' ? 'hackear a porta' : 'arrombar o cadeado'} (${base.toFixed(0)} s, faz barulho)` };
-        }
       }
     }
     for (const s of p.spots) {
@@ -256,9 +271,11 @@ export class Humano {
     for (let i = 0; i < cfg.pellets; i++) {
       const r = Math.sqrt(Math.random()) * spread, ang = Math.random() * Math.PI * 2;
       const d = frente.clone().addScaledVector(dir, Math.cos(ang) * r).addScaledVector(cima, Math.sin(ang) * r).normalize();
-      const parede = this.#raioMundo(origem, d, cfg.range);
-      const limite = parede ? parede.distance : cfg.range;
-      const acerto = this.#raioAlvos(origem, d, limite);
+      let parede = this.grey.raycast(origem, d, cfg.range);
+      const porta = this.#raioPortas(origem, d, parede ? parede.distance : cfg.range);
+      let acerto = this.#raioAlvos(origem, d, parede ? parede.distance : cfg.range);
+      // porta fechada segura o tiro, menos contra quem está dentro do vão (a mesma regra da visão dos bots)
+      if (porta && (!acerto || (porta.distance < acerto.dist && !p.naPorta(porta.id, acerto.alvo)))) { parede = porta; acerto = null; }
       let fim;
       if (acerto) {
         fim = origem.clone().addScaledVector(d, acerto.dist);
@@ -281,29 +298,26 @@ export class Humano {
     this.bloom = Math.min(0.06, this.bloom + cfg.spread * 0.35);
   }
 
-  #raioMundo(o, d, longe) {
-    let melhor = this.grey.raycast(o, d, longe);
-    const rc = new THREE.Raycaster(o, d, 0, melhor ? melhor.distance : longe);
+  // porta fechada mais próxima no caminho do raio (por dentro do vão as faces não contam)
+  #raioPortas(o, d, longe) {
+    const rc = new THREE.Raycaster(o, d, 0, longe);
+    let melhor = null;
     for (const porta of this.portas) {
       if (porta.pt.aberta) continue;
       const h = rc.intersectObject(porta.malha)[0];
-      if (h && (!melhor || h.distance < melhor.distance)) melhor = { distance: h.distance, point: h.point, normal: h.face?.normal };
+      if (h && (!melhor || h.distance < melhor.distance)) melhor = { id: porta.pt.id, distance: h.distance, point: h.point, normal: h.face?.normal };
     }
     return melhor;
   }
 
-  // inimigos (cápsulas, na posição desenhada) e objetos do Operador (esferas)
+  // inimigos (hitbox da pose desenhada: corpo e cabeça) e objetos do Operador (esferas)
   #raioAlvos(o, d, longe) {
     const p = this.p, a = this.a;
     let melhor = null;
     p.agentes.forEach((b, i) => {
       if (!b.vivo || b.time === a.time || b === a) return;
-      const pos = this.visual.posicaoBot(i);
-      const t = raioCapsula(o, d, pos.x, pos.y + RAIO_BOT, pos.z, pos.y + ALTURA_BOT - RAIO_BOT, RAIO_BOT);
-      if (t != null && t < longe && (!melhor || t < melhor.dist)) {
-        const y = o.y + d.y * t;
-        melhor = { alvo: b, dist: t, cabeca: y > pos.y + 1.45 };
-      }
+      const acerto = raioPersonagem(o, d, this.visual.hitbox(i));
+      if (acerto && acerto.dist < longe && (!melhor || acerto.dist < melhor.dist)) melhor = { alvo: b, ...acerto };
     });
     if (a.time === 'atk') for (const ob of p.objetos) {
       if (!ob.vivo) continue;
@@ -392,6 +406,19 @@ export function raioCapsula(o, d, x, y0, z, y1, r) {
   const px = o.x + d.x * t - x, py = o.y + d.y * t - (y0 + s), pz = o.z + d.z * t - z;
   if (px * px + py * py + pz * pz > r * r) return null;
   return t;
+}
+
+// o raio contra a hitbox de um personagem (personagem.js): { dist, cabeca } ou null
+export function raioPersonagem(o, d, { corpo, cabeca }) {
+  let tc = null;
+  for (const c of corpo) {
+    const t = raioCapsula(o, d, c.x, c.de + c.r, c.z, c.ate - c.r, c.r);
+    if (t != null && (tc == null || t < tc)) tc = t;
+  }
+  const testa = raioEsfera(o, d, cabeca.x, cabeca.y, cabeca.z, cabeca.r);
+  // o tronco é mais largo que a cabeça e pode vir "antes" dela no raio: a cabeça ganha se estiver logo atrás
+  if (testa != null && (tc == null || testa < tc + 0.3)) return { dist: Math.min(testa, tc ?? testa), cabeca: true };
+  return tc == null ? null : { dist: tc, cabeca: false };
 }
 
 export function raioEsfera(o, d, x, y, z, r) {

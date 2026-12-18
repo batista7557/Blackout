@@ -1,6 +1,6 @@
 # Fazendo um jogo tático com bots: o raciocínio por trás
 
-Este é um diário em forma de tutorial. Ele conta **por que** cada parte do modo Sabotagem foi construída do jeito que foi: as decisões de modelagem, as alternativas descartadas e os erros que as medições pegaram. O *quê* (regras, números, mapa) está em [DESIGN.md](DESIGN.md); aqui fica o *porquê*.
+Este é um diário em forma de tutorial. Ele conta **por que** cada parte do Blackout (o modo Sabotagem) foi construída do jeito que foi: as decisões de modelagem, as alternativas descartadas e os erros que as medições pegaram. O *quê* (regras, números, mapa) está em [DESIGN.md](DESIGN.md); aqui fica o *porquê*.
 
 Cada capítulo corresponde a uma etapa real do projeto, na ordem em que aconteceu. Ele vai crescendo conforme o jogo avança.
 
@@ -487,6 +487,43 @@ O erro é de projeto, não de física: a mesma tecla precisa significar "andar p
 Por que os testes não pegaram? A simulação usa o grafo de navegação, e os bots nunca passam pela física do jogador. E os testes do jogador começavam na porta e no spot, nunca entravam pelo bueiro.
 
 > **Lição:** o que só o humano usa só o humano testa. Cada entrada do mapa precisa de um teste de "entrar andando", do jeito que alguém faria de verdade.
+
+### Adendo: percorrer o mapa inteiro a pé
+
+Depois do bueiro, fizemos um teste que anda com as teclas do jogador pelas quatro entradas (ida e volta, como atacante e como defensor), por todos os trechos do grafo dentro da base, e ainda empurra e pula contra paredes, móveis e bordas de buracos. Achou duas coisas que nenhum bot acharia:
+
+- **Descer rampa era "cair devagar".** O chão foge de baixo dos pés a cada passo, e o controle achava que você estava no ar: sem pular, sem som de passo, mira de quem está pulando. A correção é comum em jogos: quem estava no chão e não pulou é **encostado de volta** nele. Numa beirada de verdade não há o que encostar, e a queda segue normal.
+- **O defensor ficava preso do lado de dentro das portas trancadas.** A regra "o defensor tem a chave" existia para os bots e nunca tinha chegado à colisão do jogador.
+
+O teste também acusou falhas que eram dele: o grafo põe os portais em cima da linha da parede (bot não tem corpo), e o "jogador robô" abaixava o olhar antes de sair do poço.
+
+> **Lição:** quando a mesma regra vale para bots e para o humano, ela mora em dois lugares. Teste os dois. E antes de corrigir o jogo, confira se o erro não é do teste.
+
+### Adendo: a porta que só existia para o corpo
+
+A porta trancada barrava o movimento, mas os bots enxergavam e atiravam através dela: `mapa.visao` só conhece o mapa, que é fixo, e porta aberta ou fechada é **estado da partida**. A correção fica em `partida.js`: a visão do mapa primeiro, e depois um teste do segmento contra a caixa de cada porta fechada (o método das fatias: em que trecho o segmento está dentro dos limites em x, em y e em z ao mesmo tempo). O defensor atravessa portas, então pode estar **dentro** da caixa; nesse caso ela não bloqueia, para os dois lados, senão ele atiraria sem poder ser atingido.
+
+No equilíbrio, duas séries de 200 partidas deram 57% e 44% para os atacantes, o que parecia um estrago. Com 2000 partidas, 50%. **Antes de mexer nas regras, confira se a amostra é grande o bastante.**
+
+### Adendo: avisar sem contar demais
+
+O jogador apanhava sem saber de onde e não percebia o que acontecia na base. Duas decisões resolveram quase tudo:
+
+- **O núcleo anota, a interface mostra.** Só pela queda de vida não dá para saber a origem, e uma mina nem tem autor. `Partida.dano` passou a guardar a posição de cada golpe numa fila do jogador (`a.golpes`), que a interface consome. É só um registro: não sorteia nada, e a simulação deu resultado idêntico antes e depois.
+- **O som segue o que o núcleo já sabe.** Cada ruído ganhou um `tipo`, e o jogador o ouve no mesmo raio que um bot. A sirene toca quando o núcleo entrega a pista de sabotagem à defesa, e só para a defesa. Passos são a exceção: os bots ainda não os ouvem.
+
+Para o lado e o abafamento, em vez de repetir `pan` em cada som, `Audio.espacial` troca por um instante a saída geral por uma cadeia (volume, filtro, estéreo): qualquer som chamado ali dentro vem daquele lugar. Testar som sem ouvir é possível pela metade: o teste espiona as chamadas e confere o que tocou, quando e de que lado, mas não se **soa** bem.
+
+### Adendo: um boneco sem animador
+
+Sem modelo nem clipes de animação, o personagem é feito de caixas e a pose é **calculada** a cada quadro. A ordem é o que faz funcionar:
+
+1. **Decida as pontas primeiro.** Onde está o quadril, cada pé, a arma e cada mão. Isso é fácil de pensar: o pé de apoio anda para trás na velocidade do corpo; as mãos estão sempre no punho e no apoio da arma.
+2. **Deixe a matemática dobrar as juntas.** Com dois ossos de tamanho conhecido, a posição do joelho ou do cotovelo sai da lei dos cossenos (cinemática inversa). Pé em rampa e ajoelhar saem de graça: só muda onde ficam as pontas.
+3. **Amarre o passo à distância, não ao tempo.** Se o ciclo avança por metro andado, o pé não patina em nenhuma velocidade.
+4. **Amorteça as transições.** O núcleo pula de estado em estado a cada 0,1 s; na tela, mira, corrida e direção caminham até o alvo.
+
+A hitbox veio junto: em vez de uma cápsula fixa, ela é lida da pose, e um teste dispara milhares de raios contra o desenho e contra a hitbox para comparar (poucos por cento do corpo ficam de fora). **O que o jogador vê é o que ele acerta**, e isso precisa ser medido, não presumido.
 
 ## Checklist de arquitetura (até aqui)
 

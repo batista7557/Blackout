@@ -123,4 +123,94 @@ export class Audio {
     const t = this.ctx.currentTime;
     for (let i = 0; i < 3; i++) this.#tone(t + i * 0.18, 0.3, { type: 'sawtooth', from: 160, to: 150, gain: 0.12 });
   }
+
+  // ------------------------------------------------------------------ modo Sabotagem
+
+  // toca os sons chamados em `tocar` como vindos de um lugar: volume, lado e, atrás de parede, abafado
+  espacial({ vol = 1, pan = 0, abafado = false }, tocar) {
+    if (!this.ok) return;
+    const c = this.ctx, saida = this.master;
+    const entrada = c.createGain();
+    entrada.gain.value = abafado ? vol * 0.55 : vol;
+    let node = entrada;
+    if (abafado) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500; node = node.connect(f); }
+    if (pan) { const p = c.createStereoPanner(); p.pan.value = pan; node = node.connect(p); }
+    node.connect(saida);
+    this.master = entrada; // os sons se ligam ao master no momento em que são criados
+    try { tocar(); } finally { this.master = saida; }
+  }
+
+  passoDeOutro() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    this.#noise(t, 0.08, { freq: 600, gain: 0.45, q: 1 });
+    this.#tone(t, 0.06, { from: 110, to: 55, gain: 0.2 });
+  }
+
+  escada() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 3; i++) this.#tone(t + i * 0.22, 0.12, { type: 'triangle', from: 520 - i * 40, to: 430 - i * 40, gain: 0.16 });
+  }
+
+  // alarme de sabotagem: sirene de dois tons
+  alarme() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 4; i++) this.#tone(t + i * 0.22, 0.22, { type: 'square', from: i % 2 ? 620 : 880, to: i % 2 ? 610 : 860, gain: 0.11 });
+  }
+
+  // aviso de invasão (porta sendo forçada, laser): dois bipes curtos
+  radio() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    this.#noise(t, 0.05, { type: 'highpass', freq: 3000, gain: 0.08 });
+    for (let i = 0; i < 2; i++) this.#tone(t + 0.06 + i * 0.12, 0.08, { type: 'square', from: 1250, to: 1250, gain: 0.07 });
+  }
+
+  // hack de porta: rajada de bipes em alturas sorteadas
+  hack() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 4; i++) { const f = 900 + Math.random() * 1400; this.#tone(t + i * 0.09, 0.05, { type: 'square', from: f, to: f, gain: 0.09 }); }
+  }
+
+  // pé de cabra no cadeado: pancada metálica
+  cadeado() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    this.#noise(t, 0.18, { type: 'bandpass', freq: 2200, q: 3, gain: 0.7 });
+    this.#tone(t, 0.3, { type: 'triangle', from: 640, to: 590, gain: 0.2 });
+    this.#tone(t, 0.25, { type: 'triangle', from: 1710, to: 1650, gain: 0.1 });
+  }
+
+  // sabotagem em andamento: estalos elétricos
+  sabotando() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    this.#tone(t, 0.18, { type: 'sawtooth', from: 120, to: 240, gain: 0.14 });
+    this.#noise(t + 0.08, 0.06, { type: 'highpass', freq: 4000, gain: 0.18 });
+  }
+
+  // reparo em andamento: catraca
+  reparando() {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 3; i++) this.#noise(t + i * 0.07, 0.035, { type: 'bandpass', freq: 1400, q: 2, gain: 0.4 });
+  }
+
+  // spot sabotado ou reparado: subindo se é bom para o seu time, descendo se é ruim
+  objetivo(bom) {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    const notas = bom ? [440, 660, 880] : [520, 390, 260];
+    notas.forEach((f, i) => this.#tone(t + i * 0.14, 0.24, { type: 'triangle', from: f, to: f * 0.99, gain: 0.2 }));
+  }
+
+  fimDeRodada(venceu) {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    const notas = venceu ? [392, 523, 659, 784] : [392, 370, 311, 196];
+    notas.forEach((f, i) => this.#tone(t + i * 0.22, i === 3 ? 0.9 : 0.3, { type: 'sawtooth', from: f, to: f * 0.99, gain: 0.13 }));
+  }
 }

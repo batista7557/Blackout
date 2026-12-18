@@ -45,6 +45,8 @@ export class Partida {
     this.portas = {};
     for (const a of dados.areas) if (a.tranca) this.portas[a.id] = { id: a.id, nome: a.nome, tranca: a.tranca, aberta: false };
 
+    this.caixas = caixasDasPortas(dados);
+
     // pontos de sabotagem
     this.spots = dados.spots.map((s) => {
       const no = this.nav.porSpot.get(s.id);
@@ -93,7 +95,8 @@ export class Partida {
     this.log('Rodada começou', 'info');
   }
 
-  log(texto, tipo = 'info') { this.eventos.push({ t: this.t, texto, tipo }); }
+  // para: time que pode ler o evento ('atk' | 'def'); null = os dois
+  log(texto, tipo = 'info', para = null) { this.eventos.push({ t: this.t, texto, tipo, para }); }
 
   #sortear(lista, n) {
     const l = [...lista];
@@ -114,7 +117,9 @@ export class Partida {
     if (this.tick % 2 === 0) this.#percepcao();
     atualizarBots(this);
     for (const a of this.agentes) {
-      a.px = a.x; a.pz = a.z;
+      // o jogador já foi movido pela interface antes do passo: o "de onde veio" dele é a posição do passo anterior
+      const salto = a.ux == null || Math.hypot(a.x - a.ux, a.z - a.uz) > 1.5; // reapareceu
+      a.px = a.humano && !salto ? a.ux : a.x; a.pz = a.humano && !salto ? a.uz : a.z;
       // velocidade desde o último passo (bots e jogador): usada para o erro contra alvo em movimento
       a.vx = a.ux == null || !a.vivo ? 0 : (a.x - a.ux) / dt; a.vz = a.uz == null || !a.vivo ? 0 : (a.z - a.uz) / dt;
       if (Math.hypot(a.vx, a.vz) > 15) { a.vx = 0; a.vz = 0; } // reapareceu (salto)
@@ -142,7 +147,7 @@ export class Partida {
     Object.assign(a, {
       vivo: true, hp: a.hpMax, no, seg: null, caminho: [], destino: null, acao: null, alvo: null, visiveis: [],
       x: n.x, y: n.y, z: n.z, parado: false, protegidoAte: this.t + this.R.protecao, entrouPor: null, tarefa: null,
-      livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0,
+      livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0, golpes: [],
     });
     a.yaw = Math.atan2(-n.x, -n.z); // olhando para o centro do mapa
     a.vies = {}; // preferência aleatória por entrada (cada vida escolhe um caminho um pouco diferente)
@@ -202,7 +207,8 @@ export class Partida {
     const base = this.dados.ritmo.tranca[porta.tranca];
     const fator = porta.tranca === 'hack' ? (this.R.papeis[a.papel].hack ?? 1) : 1;
     a.acao = { tipo: 'abrir', porta: porta.id, resta: base * fator, total: base * fator };
-    this.#ruido(a, this.R.ruido[porta.tranca === 'hack' ? 'hack' : 'cadeado']);
+    const barulho = porta.tranca === 'hack' ? 'hack' : 'cadeado';
+    this.#ruido(a, this.R.ruido[barulho], barulho);
     this.pistas.def.push({ x: a.x, y: a.y, z: a.z, t: this.t, motivo: porta.tranca === 'hack' ? 'porta sendo hackeada' : 'cadeado sendo arrombado' });
     this.log(`${a.nome} começou a ${porta.tranca === 'hack' ? 'hackear' : 'arrombar'}: ${porta.nome}`, 'porta');
   }
@@ -241,7 +247,7 @@ export class Partida {
         a.caminho.shift();
         const p = nos[a.no], q = nos[prox];
         a.seg = { ax: p.x, ay: p.y, az: p.z, bx: q.x, by: q.y, bz: q.z, t: 0, dur: Math.max(0.05, e.custo / a.vel), tipo: e.tipo, para: prox };
-        if (e.tipo === 'escada' && !a.voa) this.#ruido(a, this.R.ruido.escada);
+        if (e.tipo === 'escada' && !a.voa) this.#ruido(a, this.R.ruido.escada, 'escada');
       }
       const s = a.seg;
       const falta = s.dur - s.t;
@@ -292,7 +298,7 @@ export class Partida {
         const porta = this.portas[ac.porta];
         porta.aberta = true;
         a.acao = null;
-        this.log(`${porta.nome} aberta por ${a.nome}`, 'porta');
+        this.log(`${porta.nome} aberta por ${a.nome}`, 'porta', 'atk');
       }
     } else if (ac.tipo === 'reparar') {
       const s = this.spots.find((x) => x.id === ac.spot);
@@ -309,6 +315,15 @@ export class Partida {
   }
 
   // ------------------------------------------------------------------ percepção
+  // linha de visão (e de tiro): a do mapa, mais as portas que ainda estão fechadas
+  #visao(ax, ay, az, bx, by, bz) {
+    return this.mapa.visao(ax, ay, az, bx, by, bz)
+      && !this.caixas.some((c) => !this.portas[c.id].aberta && portaBarra(c, ax, ay, az, bx, by, bz));
+  }
+
+  // o peito de `ent` está dentro do vão da porta `id`? (só o defensor entra numa porta fechada)
+  naPorta(id, ent) { return dentroDaCaixa(this.caixas.find((c) => c.id === id), ent.x, ent.y + PEITO, ent.z); }
+
   #ve(obs, alvo, yaw, fov, alcance, olho = OLHO) {
     const dx = alvo.x - obs.x, dz = alvo.z - obs.z;
     const ay = alvo.y + (alvo.ent === 'agente' ? PEITO : alvo.olho);
@@ -320,9 +335,9 @@ export class Partida {
       const diff = Math.abs(Math.atan2(Math.sin(ang), Math.cos(ang)));
       if (diff > (fov * Math.PI) / 360) return false;
     }
-    if (this.mapa.visao(obs.x, oy, obs.z, alvo.x, ay, alvo.z)) return true;
+    if (this.#visao(obs.x, oy, obs.z, alvo.x, ay, alvo.z)) return true;
     // atrás de uma mureta o peito some, mas a cabeça aparece
-    return alvo.ent === 'agente' && this.mapa.visao(obs.x, oy, obs.z, alvo.x, alvo.y + CABECA, alvo.z);
+    return alvo.ent === 'agente' && this.#visao(obs.x, oy, obs.z, alvo.x, alvo.y + CABECA, alvo.z);
   }
 
   // quanto do corpo de quem está em (x, y, z) aparece para um olho em `de` (0 = coberto, 1 = exposto)
@@ -331,7 +346,7 @@ export class Partida {
     const px = -dz / L * 0.28, pz = dx / L * 0.28; // perpendicular à linha de tiro
     let vistos = 0;
     for (const [lat, h] of CORPO) {
-      if (this.mapa.visao(de.x, de.y, de.z, x + px * lat, y + h, z + pz * lat)) vistos++;
+      if (this.#visao(de.x, de.y, de.z, x + px * lat, y + h, z + pz * lat)) vistos++;
     }
     return vistos / CORPO.length;
   }
@@ -374,7 +389,7 @@ export class Partida {
         if (this.#ve(o, b, o.tipo === 'drone' ? Math.atan2(-(b.x - o.x), -(b.z - o.z)) : yaw, fov, alcance)) {
           o.visiveis.push(b);
           this.#saber('def', b);
-          if (o.tipo === 'camera' && (this.t - (o.vistoUltimo.get(b.id) ?? -99)) > 8) this.log(`${o.nome} avistou ${b.nome}`, 'camera');
+          if (o.tipo === 'camera' && (this.t - (o.vistoUltimo.get(b.id) ?? -99)) > 8) this.log(`${o.nome} avistou ${b.nome}`, 'camera', 'def');
           o.vistoUltimo.set(b.id, this.t);
         }
       }
@@ -392,7 +407,8 @@ export class Partida {
 
   #saber(time, b) { this.inimigos[time].set(b.id, { x: b.x, y: b.y, z: b.z, t: this.t }); }
 
-  #ruido(a, raio) { if (raio > 0) this.ruidos.push({ x: a.x, y: a.y, z: a.z, raio, time: a.time, t: this.t }); }
+  // `tipo` e `de` não mudam nada nas regras: servem para a interface escolher o som que o jogador ouve
+  #ruido(a, raio, tipo = 'tiro') { if (raio > 0) this.ruidos.push({ x: a.x, y: a.y, z: a.z, raio, time: a.time, t: this.t, tipo, de: a.id }); }
 
   // ------------------------------------------------------------------ combate
   // habilidade do atirador contra este alvo: o nível escolhido vale só contra o jogador
@@ -486,10 +502,13 @@ export class Partida {
     this.dano(alvo, dano, a, a.ent === 'objeto' ? a.tipo : a.arma);
   }
 
-  dano(alvo, d, autor, causa) {
+  // origem: de onde veio o golpe (armadilhas não têm autor, mas têm lugar)
+  dano(alvo, d, autor, causa, origem = autor) {
     if (!alvo.vivo) return;
     if (alvo.ent === 'agente' && this.t < alvo.protegidoAte) return;
     alvo.hp -= d;
+    // só para o indicador de direção do jogador: a interface consome a lista a cada quadro
+    if (alvo.humano && origem) alvo.golpes.push({ x: origem.x, y: origem.y, z: origem.z, fonte: origem.id, causa, t: this.t });
     if (alvo.ent === 'agente') {
       alvo.sustoAte = this.t + this.R.mira.susto.dur;
       // o atacado percebe de onde veio
@@ -533,7 +552,7 @@ export class Partida {
         if (!m.andavel(x, y, z)) continue;
         const exp = expDe(x, z);
         if (modo === 'esconder' ? exp > 0 : exp > 0.6) continue;
-        if (modo === 'combater' && !m.visao(x, y + OLHO, z, principal.x, principal.y - 0.4, principal.z)) continue;
+        if (modo === 'combater' && !this.#visao(x, y + OLHO, z, principal.x, principal.y - 0.4, principal.z)) continue;
         cands.push({ x, y, z, exp, nota: exp * 3 + r * 0.15 });
       }
     }
@@ -565,7 +584,7 @@ export class Partida {
     obj.controlado = true;
     op.parado = true;
     this.parar(op);
-    this.log(`${op.nome} assumiu: ${obj.nome}`, 'objeto');
+    this.log(`${op.nome} assumiu: ${obj.nome}`, 'objeto', 'def');
   }
 
   sairTablet(op, bloqueio) {
@@ -587,10 +606,10 @@ export class Partida {
           const [x, y, z] = tr.pos;
           if (Math.hypot(a.x - x, a.z - z) < A.mina.raio && Math.abs(a.y - y) < 1) {
             tr.ativa = false;
-            this.ruidos.push({ x, y, z, raio: this.R.ruido.explosao, time: 'def', t: this.t });
+            this.ruidos.push({ x, y, z, raio: this.R.ruido.explosao, time: 'def', t: this.t, tipo: 'explosao' });
             this.pistas.def.push({ x, y, z, t: this.t, motivo: 'mina' });
             this.log(`Mina explodiu em ${a.nome}`, 'armadilha');
-            this.dano(a, A.mina.dano, null, 'mina');
+            this.dano(a, A.mina.dano, null, 'mina', { id: tr.id, x, y, z });
             break;
           }
         } else if (Math.abs(a.y - tr.de[1]) < 1.2 && (distSegmento(a, tr.de, tr.ate) < 0.3 || cruza(a.px, a.pz, a.x, a.z, tr.de[0], tr.de[2], tr.ate[0], tr.ate[2]))) {
@@ -598,7 +617,7 @@ export class Partida {
           this.pistas.def.push({ x: a.x, y: a.y, z: a.z, t: this.t, motivo: 'laser' });
           this.#saber('def', a);
           this.log(`${a.nome} disparou um laser`, 'armadilha');
-          this.dano(a, A.laser.dano, null, 'laser');
+          this.dano(a, A.laser.dano, null, 'laser', { id: tr.id, x: tr.de[0], y: tr.de[1], z: tr.de[2] }); // lado do emissor
           break;
         }
       }
@@ -640,6 +659,7 @@ export class Partida {
   // e pede ações. As regras (tempo de tranca, alerta, ruído, dano, reaparecimento) continuam aqui.
   tornarHumano(a) {
     a.humano = true;
+    a.golpes = [];
     this.parar(a);
     a.acao = null; a.alvo = null; a.parado = false; a.livre = false; a.seg = null;
   }
@@ -731,6 +751,30 @@ function distSegmento(p, a, b) {
   return Math.hypot(p.x - (a[0] + abx * t), p.z - (a[2] + abz * t));
 }
 
+// volume de cada porta trancada (do piso à verga)
+function caixasDasPortas(dados) {
+  return dados.areas.filter((a) => a.tranca).map((a) => ({
+    id: a.id, x0: a.x0, x1: a.x1, z0: a.z0, z1: a.z1, y0: a.piso, y1: typeof a.teto === 'number' ? a.teto : a.piso + 3,
+  }));
+}
+
+function dentroDaCaixa(c, x, y, z) {
+  return x > c.x0 && x < c.x1 && y > c.y0 && y < c.y1 && z > c.z0 && z < c.z1;
+}
+
+// a porta fechada corta o segmento? (método das fatias). Quem está dentro do vão vê e é visto: vale para os dois lados
+function portaBarra(c, ax, ay, az, bx, by, bz) {
+  if (dentroDaCaixa(c, ax, ay, az) || dentroDaCaixa(c, bx, by, bz)) return false;
+  let t0 = 0, t1 = 1;
+  for (const [o, d, min, max] of [[ax, bx - ax, c.x0, c.x1], [ay, by - ay, c.y0, c.y1], [az, bz - az, c.z0, c.z1]]) {
+    if (d === 0) { if (o <= min || o >= max) return false; continue; }
+    const u = (min - o) / d, v = (max - o) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+  }
+  return t1 - t0 > 1e-6; // só encostar na face não conta
+}
+
 // Posições de espera em cada sala: pontos encostados (parede ou móvel), fora da frente das portas, de onde
 // se vigia o máximo possível (portas da sala e o spot) dentro de um leque de ~100°.
 // { [areaId]: [{ x, y, z, no, olhar, vigia: [ids], spot }] }
@@ -738,6 +782,7 @@ function calcularEsperas(mapa, dados) {
   const res = {};
   const nos = mapa.nos;
   const LEQUE = (100 * Math.PI) / 180;
+  const caixas = caixasDasPortas(dados);
   for (const area of dados.areas) {
     if (area.tipo !== 'sala' || typeof area.piso !== 'number') continue;
     const y = area.piso;
@@ -754,7 +799,8 @@ function calcularEsperas(mapa, dados) {
         let encosto = 0;
         for (let k = 0; k < 8; k++) { const t = (k / 8) * Math.PI * 2; if (!mapa.aberto(x + Math.cos(t) * 0.9, y + 1, z + Math.sin(t) * 0.9)) encosto++; }
         // o que se vê daqui, e em que direção
-        const vistos = alvos.filter((n) => mapa.visao(x, y + OLHO, z, n.x, n.y + PEITO, n.z))
+        const vistos = alvos.filter((n) => mapa.visao(x, y + OLHO, z, n.x, n.y + PEITO, n.z)
+          && !caixas.some((c) => portaBarra(c, x, y + OLHO, z, n.x, n.y + PEITO, n.z))) // começo de rodada: tudo fechado
           .map((n) => ({ n, ang: Math.atan2(-(n.x - x), -(n.z - z)), d: Math.hypot(n.x - x, n.z - z) }));
         if (!vistos.length) continue;
         // melhor leque de 100° (centrado em cada alvo visto, conta quantos cabem)

@@ -1,4 +1,10 @@
-# Pátio 7 — FPS de teste (web)
+# Blackout
+
+Jogo tático em primeira pessoa, **5 contra 5**, feito com **Three.js** e jogável contra bots. Os atacantes invadem uma base subterrânea e sabotam quatro pontos por minigames; os defensores seguram a base e consertam. O jogo fica em `sabotagem.html` e está descrito na seção "Blackout: modo Sabotagem", mais abaixo; as regras e o raciocínio estão em `docs/`.
+
+O projeto nasceu do FPS de ondas **Pátio 7**, que continua na página inicial (`index.html`) e é o que as seções seguintes descrevem primeiro.
+
+## Pátio 7 — FPS de teste (web)
 
 FPS de ondas em primeira pessoa feito com **Three.js**, usando os assets da pasta `Assets/`:
 
@@ -47,7 +53,7 @@ A classe é escolhida no menu inicial e depois de cada derrota (clique no cartã
 | P | liga/desliga a resolução baixa (visual "PSX") |
 | Esc | pausar |
 
-## Protótipo: modo Sabotagem (em pré-produção)
+## Blackout: modo Sabotagem (em pré-produção)
 
 Próximo jogo planejado: 5 contra 5 tático, em que atacantes invadem uma base subterrânea e sabotam pontos por minigames. O design está em [docs/DESIGN.md](docs/DESIGN.md), e o raciocínio de modelagem e arquitetura, contado como tutorial, em [docs/TUTORIAL.md](docs/TUTORIAL.md).
 
