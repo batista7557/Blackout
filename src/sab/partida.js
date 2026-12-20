@@ -38,7 +38,7 @@ export class Partida {
     this.ruidos = [];             // { x, y, z, raio, time, t }
     this.inimigos = { atk: new Map(), def: new Map() }; // o que cada time sabe: id -> { x, y, z, t }
     this.pistas = { atk: [], def: [] };                 // posições suspeitas: { x, y, z, t, motivo }
-    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0, recuos: 0, recuosSobreviveu: 0, feridos: 0, feridosSalvos: 0, duelos: {} };
+    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0, recuos: 0, recuosSobreviveu: 0, feridos: 0, feridosSalvos: 0, duelos: {}, detectado: {}, detCausa: {}, detSoma: {}, passosOuvidos: 0, viradas: 0 };
     this.cacheExp = new Map();
 
     // portas trancadas (entradas da base)
@@ -123,6 +123,7 @@ export class Partida {
       // velocidade desde o último passo (bots e jogador): usada para o erro contra alvo em movimento
       a.vx = a.ux == null || !a.vivo ? 0 : (a.x - a.ux) / dt; a.vz = a.uz == null || !a.vivo ? 0 : (a.z - a.uz) / dt;
       if (Math.hypot(a.vx, a.vz) > 15) { a.vx = 0; a.vz = 0; } // reapareceu (salto)
+      this.#passada(a, salto);
       a.ux = a.x; a.uz = a.z;
       a.spray = Math.max(0, (a.spray ?? 0) - this.R.mira.recuperacao * dt);
     }
@@ -161,6 +162,7 @@ export class Partida {
       vivo: true, hp: a.hpMax, no, seg: null, caminho: [], destino: null, acao: null, alvo: null, visiveis: [],
       x: n.x, y: n.y, z: n.z, parado: false, protegidoAte: this.t + this.R.protecao, entrouPor: null, tarefa: null,
       livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0, golpes: [],
+      postura: 'em_pe', andado: 0, correndo: false, detectado: false, sabotou: false, ouvindo: null,
       recuando: null, trilha: [], ultimoDano: -99, entrouEm: -99, querRecuar: null, ultimaSab: null, ferido: null,
     });
     a.yaw = Math.atan2(-n.x, -n.z); // olhando para o centro do mapa
@@ -178,6 +180,9 @@ export class Partida {
       if (a.time === 'atk') {
         if (e.tranca && !this.portas[e.area]?.aberta) c += tranca[e.tranca] * (e.tranca === 'hack' ? fatorHack : 1);
         if (e.entrada) c += a.vies?.[e.entrada] ?? 0;
+        // 2e (opcional): o atacante prefere o que faz menos barulho (escada e cadeado são ruidosos; o duto é silencioso)
+        const CR = this.R.custoRuido;
+        if (CR.ativo) { if (e.tipo === 'escada') c += CR.escada; if (e.tranca === 'cadeado') c += CR.cadeado; }
       }
       if (a.voa && e.tipo === 'escada') c *= 0.5;
       return c;
@@ -258,7 +263,9 @@ export class Partida {
   #mover(a, dt) {
     a.movendo = false;
     if (a.acao || (a.parado && !a.manobra && !a.recuando)) { this.#posicionar(a); return; } // recuando: anda para trás atirando
-    let resta = dt;
+    // postura: o duto é sempre rastejando; agachado anda mais devagar (só vale com `passos.ativo`)
+    if (a.seg?.tipo === 'rastejar') a.postura = 'rastejando';
+    let resta = dt * (this.R.passos.ativo && a.postura === 'agachado' ? this.R.postura.agachado.vel : 1);
     const nos = this.mapa.nos;
     while (resta > 1e-6) {
       if (!a.seg) {
@@ -355,6 +362,44 @@ export class Partida {
     // 'sabotar' é contado em #spots (vários atacantes somam); 'tablet' é controlado pelos bots
   }
 
+  // ------------------------------------------------------------------ passos
+  // postura efetiva: no duto (trecho 'rastejar') é sempre rastejando; o humano não tem trecho, então vale a área
+  posturaDe(a) {
+    if (a.seg?.tipo === 'rastejar') return 'rastejando';
+    if (a.humano && this.mapa.areaEm(a.x, a.z, a.y)?.id === 'duto') return 'rastejando';
+    return a.postura === 'agachado' ? 'agachado' : 'em_pe';
+  }
+
+  raioPasso(a) {
+    const r = this.R.passos.raio, po = this.posturaDe(a);
+    return po === 'rastejando' ? r.rastejando : po === 'agachado' ? r.agachado : a.correndo ? r.correndo : r.em_pe;
+  }
+
+  // a cada `passada` metros andados (no plano; saltos de reaparecimento não contam) o agente faz um ruído 'passo'
+  #passada(a, salto) {
+    const PS = this.R.passos;
+    if (!PS.ativo || !a.vivo || salto) { a.andado = 0; return; }
+    a.andado += Math.hypot(a.x - a.ux, a.z - a.uz);
+    if (a.andado < PS.passada) return;
+    a.andado = Math.min(a.andado - PS.passada, PS.passada);
+    this.#ruido(a, this.raioPasso(a), 'passo');
+  }
+
+  // atacante que a defesa ficou sabendo (visto ou ouvido) antes de chegar ao spot: conta por entrada (stats.detectado)
+  // `causa` da PRIMEIRA detecção ('visão', 'câmera', 'passos', 'dano', 'laser'); também soma a distância ao spot mais
+  // próximo e os segundos desde que entrou na base, por entrada (para dizer onde e quando a entrada é denunciada)
+  #detectar(b, causa) {
+    if (b.detectado || b.sabotou || !b.entrouPor) return;
+    b.detectado = true;
+    const e = b.entrouPor, S = this.stats;
+    S.detectado[e] = (S.detectado[e] ?? 0) + 1;
+    const c = (S.detCausa[e] ??= {});
+    c[causa] = (c[causa] ?? 0) + 1;
+    const dSpot = Math.min(...this.spots.map((s) => Math.hypot(s.x - b.x, s.z - b.z)));
+    const m = (S.detSoma[e] ??= { dist: 0, seg: 0 });
+    m.dist += dSpot; m.seg += this.t - b.entrouEm;
+  }
+
   // ------------------------------------------------------------------ percepção
   // linha de visão (e de tiro): a do mapa, mais as portas que ainda estão fechadas
   #visao(ax, ay, az, bx, by, bz) {
@@ -429,24 +474,40 @@ export class Partida {
         if (b.time !== 'atk') continue;
         if (this.#ve(o, b, o.tipo === 'drone' ? Math.atan2(-(b.x - o.x), -(b.z - o.z)) : yaw, fov, alcance)) {
           o.visiveis.push(b);
-          this.#saber('def', b);
+          this.#saber('def', b, o.tipo === 'camera' ? 'câmera' : 'visão');
           if (o.tipo === 'camera' && (this.t - (o.vistoUltimo.get(b.id) ?? -99)) > 8) this.log(`${o.nome} avistou ${b.nome}`, 'camera', 'def');
           o.vistoUltimo.set(b.id, this.t);
         }
       }
     }
-    // ruídos: o time inimigo ouve dentro do raio
+    // ruídos: o time inimigo ouve dentro do raio. Passos: atrás de parede o raio cai (paredeFator), e a pista
+    // 'passos' é uma só por emissor (a nova substitui a anterior): segue quem anda sem inundar a lista.
     for (const r of this.ruidos) {
       if (r.ouvido) continue;
       r.ouvido = true;
       const outro = r.time === 'atk' ? 'def' : 'atk';
-      if (vivos.some((b) => b.time === outro && Math.hypot(b.x - r.x, b.y - r.y, b.z - r.z) <= r.raio)) {
-        this.pistas[outro].push({ x: r.x, y: r.y, z: r.z, t: this.t, motivo: 'ruído' });
-      }
+      const passo = r.tipo === 'passo';
+      const fator = this.R.passos.paredeFator;
+      const ouviu = vivos.some((b) => {
+        if (b.time !== outro) return false;
+        const d = Math.hypot(b.x - r.x, b.y - r.y, b.z - r.z);
+        if (d > r.raio) return false;
+        return !passo || d <= r.raio * fator || this.#visao(r.x, r.y + PEITO, r.z, b.x, b.y + OLHO, b.z);
+      });
+      if (!ouviu) continue;
+      if (!passo) { this.pistas[outro].push({ x: r.x, y: r.y, z: r.z, t: this.t, motivo: 'ruído' }); continue; }
+      const lista = this.pistas[outro], pista = { x: r.x, y: r.y, z: r.z, t: this.t, motivo: 'passos', de: r.de };
+      const i = lista.findIndex((q) => q.motivo === 'passos' && q.de === r.de);
+      if (i >= 0) lista[i] = pista; else lista.push(pista);
+      this.stats.passosOuvidos++;
+      if (r.time === 'atk') this.#detectar(this.agentes[r.de], 'passos');
     }
   }
 
-  #saber(time, b) { this.inimigos[time].set(b.id, { x: b.x, y: b.y, z: b.z, t: this.t }); }
+  #saber(time, b, causa = 'visão') {
+    this.inimigos[time].set(b.id, { x: b.x, y: b.y, z: b.z, t: this.t });
+    if (time === 'def' && b.time === 'atk') this.#detectar(b, causa);
+  }
 
   // `tipo` e `de` não mudam nada nas regras: servem para a interface escolher o som que o jogador ouve
   #ruido(a, raio, tipo = 'tiro') { if (raio > 0) this.ruidos.push({ x: a.x, y: a.y, z: a.z, raio, time: a.time, t: this.t, tipo, de: a.id }); }
@@ -556,7 +617,7 @@ export class Partida {
     if (alvo.ent === 'agente') {
       alvo.sustoAte = this.t + this.R.mira.susto.dur;
       // o atacado percebe de onde veio
-      if (autor) { if (autor.ent === 'agente') this.#saber(alvo.time, autor); else this.pistas[alvo.time].push({ x: autor.x, y: autor.y, z: autor.z, t: this.t, motivo: causa }); }
+      if (autor) { if (autor.ent === 'agente') this.#saber(alvo.time, autor, 'dano'); else this.pistas[alvo.time].push({ x: autor.x, y: autor.y, z: autor.z, t: this.t, motivo: causa }); }
       if (alvo.acao?.tipo === 'tablet') this.sairTablet(alvo, this.R.tabletSaida);
       if (alvo.acao?.tipo === 'sabotar') alvo.ultimaSab = { spot: alvo.acao.spot, t: this.t }; // a regra "terminar a sabotagem" lembra
       if (alvo.acao?.tipo === 'sabotar' || alvo.acao?.tipo === 'reparar') alvo.acao = null;
@@ -685,7 +746,7 @@ export class Partida {
         } else if (Math.abs(a.y - tr.de[1]) < 1.2 && (distSegmento(a, tr.de, tr.ate) < 0.3 || cruza(a.px, a.pz, a.x, a.z, tr.de[0], tr.de[2], tr.ate[0], tr.ate[2]))) {
           tr.ativa = false;
           this.pistas.def.push({ x: a.x, y: a.y, z: a.z, t: this.t, motivo: 'laser' });
-          this.#saber('def', a);
+          this.#saber('def', a, 'laser');
           this.log(`${a.nome} disparou um laser`, 'armadilha');
           this.dano(a, A.laser.dano, null, 'laser', { id: tr.id, x: tr.de[0], y: tr.de[1], z: tr.de[2] }); // lado do emissor
           break;
@@ -701,6 +762,7 @@ export class Partida {
       const quem = this.agentes.filter((a) => a.vivo && a.acao?.tipo === 'sabotar' && a.acao.spot === s.id && !a.alvo);
       if (!quem.length) { if (s.estado === 'sabotando') s.estado = 'intacto'; continue; }
       this.#comecouSabotagem(s);
+      for (const a of quem) a.sabotou = true;
       // bots avançam pelo tempo; o humano avança resolvendo o minigame (contribuir)
       const n = quem.filter((a) => !a.acao.manual).length;
       if (!n) continue;
@@ -734,9 +796,11 @@ export class Partida {
     a.acao = null; a.alvo = null; a.parado = false; a.livre = false; a.seg = null;
   }
 
-  moverHumano(a, x, y, z, yaw, movendo) {
+  // extra (opcional): { postura: 'em_pe' | 'agachado', correndo } — vira o raio do ruído dos passos
+  moverHumano(a, x, y, z, yaw, movendo, { postura = 'em_pe', correndo = false } = {}) {
     if (!a.vivo) return;
     a.x = x; a.y = y; a.z = z; a.yaw = yaw; a.movendo = movendo;
+    a.postura = postura; a.correndo = correndo;
     if (this.t - (a.noEm ?? -9) > 0.5) { a.no = this.nav.maisProximo(x, y, z); a.noEm = this.t; }
   }
 

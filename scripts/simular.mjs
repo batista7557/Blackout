@@ -40,7 +40,7 @@ for (let i = 0; i < N; i++) {
   res.push({
     seed: p.seed, ...p.fim, mortes: { ...p.mortes }, sabotados: p.spots.filter((s) => s.estado === 'sabotado').length,
     sabotagens: p.stats.sabotagens, reparos: p.stats.reparos, coberturas: p.stats.coberturas, entradas: p.stats.entradas, causas: p.stats.causas,
-    recuos: p.stats.recuos, recuosSobreviveu: p.stats.recuosSobreviveu, feridos: p.stats.feridos, feridosSalvos: p.stats.feridosSalvos, duelos: p.stats.duelos,
+    recuos: p.stats.recuos, recuosSobreviveu: p.stats.recuosSobreviveu, feridos: p.stats.feridos, feridosSalvos: p.stats.feridosSalvos, duelos: p.stats.duelos, detectado: p.stats.detectado, detCausa: p.stats.detCausa, detSoma: p.stats.detSoma, passosOuvidos: p.stats.passosOuvidos, viradas: p.stats.viradas,
     objetos: p.objetos.filter((o) => !o.vivo).map((o) => o.tipo), minas: p.armadilhas.filter((a) => !a.ativa).length,
   });
 }
@@ -58,7 +58,8 @@ if (json) {
     sabotados: media((r) => r.sabotados), sabotagens: media((r) => r.sabotagens), reparos: media((r) => r.reparos),
     recuos: media((r) => r.recuos), recuosSobreviveu: media((r) => r.recuosSobreviveu),
     feridos: media((r) => r.feridos), feridosSalvos: media((r) => r.feridosSalvos),
-    entradas: Object.fromEntries(somaMapas(res.map((r) => r.entradas))), duelos,
+    passosOuvidos: media((r) => r.passosOuvidos), viradas: media((r) => r.viradas),
+    entradas: Object.fromEntries(somaMapas(res.map((r) => r.entradas))), detectado: Object.fromEntries(somaMapas(res.map((r) => r.detectado))), detCausa: somaAninhado(res.map((r) => r.detCausa)), detSoma: somaAninhado(res.map((r) => r.detSoma)), duelos,
   }, null, 1));
   process.exit(0);
 }
@@ -77,6 +78,11 @@ const nRec = soma((r) => r.recuos);
 if (nRec) console.log(`Recuos por partida: ${(nRec / N).toFixed(2)} · sobreviveu ${soma((r) => r.recuosSobreviveu)}/${nRec} (${Math.round((soma((r) => r.recuosSobreviveu) / nRec) * 100)}%)`);
 const nFer = soma((r) => r.feridos);
 console.log(`Feridos (cruzaram o limite de vida) por partida: ${(nFer / N).toFixed(2)} · salvos ${soma((r) => r.feridosSalvos)}/${nFer} (${Math.round((soma((r) => r.feridosSalvos) / (nFer || 1)) * 100)}%)`);
+const ent = Object.fromEntries(somaMapas(res.map((r) => r.entradas))), det = Object.fromEntries(somaMapas(res.map((r) => r.detectado)));
+console.log(`Detectados antes do spot, por entrada: ${Object.keys(ent).map((k) => `${k} ${det[k] ?? 0}/${ent[k]} (${Math.round(((det[k] ?? 0) / ent[k]) * 100)}%)`).join(', ')}`);
+const dc = somaAninhado(res.map((r) => r.detCausa)), ds = somaAninhado(res.map((r) => r.detSoma));
+for (const k of Object.keys(ent)) { const n = det[k] ?? 0; console.log(`  1ª detecção ${k}: ${Object.entries(dc[k] ?? {}).map(([c, v]) => `${c} ${v}`).join(', ')} · a ${((ds[k]?.dist ?? 0) / (n || 1)).toFixed(1)} m do spot, ${((ds[k]?.seg ?? 0) / (n || 1)).toFixed(0)} s após entrar`); }
+console.log(`Passos ouvidos (pistas) por partida: ${media((r) => r.passosOuvidos).toFixed(1)} · âncora virou o olhar ${media((r) => r.viradas).toFixed(1)}x`);
 // duelos: quem abateu quem, por estado (abatedor>abatido). Mostra o que cada situação rende.
 const duelos = somaMapas(res.map((r) => r.duelos));
 console.log('Duelos (abatedor>abatido, abates por partida):');
@@ -84,6 +90,7 @@ for (const [k, v] of duelos.slice(0, 14)) console.log(`  ${k.padEnd(28)} ${(v / 
 
 function fmt(t) { return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; }
 function pct(n) { return `${Math.round((n / N) * 100)}%`; }
+function somaAninhado(l) { const o = {}; for (const x of l) for (const [k, v] of Object.entries(x ?? {})) { o[k] ??= {}; for (const [c, n] of Object.entries(v)) o[k][c] = (o[k][c] ?? 0) + n; } return o; }
 function conta(l) { const m = new Map(); for (const x of l) m.set(x, (m.get(x) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]); }
 function somaMapas(l) { const m = new Map(); for (const o of l) for (const [k, v] of Object.entries(o)) m.set(k, (m.get(k) ?? 0) + v); return [...m].sort((a, b) => b[1] - a[1]); }
 function linha(pares) { return pares.map(([k, v]) => `${k} ${v}`).join(', ') || '—'; }

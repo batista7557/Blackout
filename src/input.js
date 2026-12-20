@@ -12,7 +12,8 @@ export class Input {
       if (!this.locked) return;
       if (!this.keys.has(e.code)) this.justPressed.add(e.code);
       this.keys.add(e.code);
-      if (['Space', 'Tab', 'ControlLeft'].includes(e.code)) e.preventDefault();
+      // Ctrl+S/D etc. não devem agir na página; Ctrl+W/T o navegador não deixa bloquear (só em tela cheia com Keyboard Lock)
+      if (['Space', 'Tab', 'ControlLeft'].includes(e.code) || e.ctrlKey) e.preventDefault();
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
     addEventListener('blur', () => { this.keys.clear(); this.mouse.left = this.mouse.right = false; });
@@ -36,6 +37,11 @@ export class Input {
     addEventListener('wheel', (e) => { if (this.locked) this.mouse.wheel += Math.sign(e.deltaY); }, { passive: true });
     addEventListener('contextmenu', (e) => e.preventDefault());
 
+    // em tela cheia o navegador deixa capturar Ctrl+W & cia (Keyboard Lock); fora dela, não há como bloquear
+    document.addEventListener('fullscreenchange', () => {
+      if (document.fullscreenElement) navigator.keyboard?.lock?.()?.catch?.(() => {});
+      else navigator.keyboard?.unlock?.();
+    });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.el;
       if (!this.locked) { this.keys.clear(); this.mouse.left = this.mouse.right = false; }

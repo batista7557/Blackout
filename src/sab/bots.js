@@ -29,6 +29,8 @@ export function atualizarBots(p) {
   if (p.tick % 5 === 0) comandantes(p);
   for (const a of p.agentes) {
     if (!a.vivo || a.humano) continue;
+    posturaBot(p, a);
+    ouvirPassos(p, a);
     if (a.querRecuar) gatilhoRecuo(p, a); // evento: acabou de cruzar o limite de vida (uma vez, na hora)
     if (a.alvo?.ent === 'agente' && p.t >= a.proxCobertura && (!a.acao || a.acao.tipo === 'sabotar' || a.acao.tipo === 'reparar')) taticaCombate(p, a);
     if (p.t < (a.escondidoAte ?? 0)) continue; // escondido: espera um pouco antes de voltar
@@ -166,6 +168,45 @@ function recuoTerminou(p, a) {
   return p.agentes.some((o) => o !== a && o.vivo && o.time === 'atk' && Math.hypot(o.x - a.x, o.y - a.y, o.z - a.z) < 12);
 }
 
+// ------------------------------------------------------------------ postura e passos
+// Atacante na base, perto do spot-alvo e sem contato recente: anda agachado (mais lento, passos de raio 4 em vez de 14).
+// Qualquer alvo, recuo ou inimigo conhecido por perto: de pé de novo (reage e foge na velocidade normal).
+function posturaBot(p, a) {
+  const G = p.R.agachar;
+  let agachar = false;
+  if (p.R.passos.ativo && a.time === 'atk' && !a.voa && a.y < -1 && !a.alvo && !a.recuando) {
+    const s = p.spots.find((x) => x.id === p.cmdAtk.alvos[a.esquadrao]);
+    if (s && Math.abs(a.y - s.y) < 2 && Math.hypot(a.x - s.x, a.z - s.z) < G.distSpot) {
+      agachar = true;
+      for (const v of p.inimigos.atk.values()) {
+        if (p.t - v.t <= G.semContato && Math.hypot(v.x - a.x, v.y - a.y, v.z - a.z) < G.distContato) { agachar = false; break; }
+      }
+    }
+  }
+  if (agachar) a.postura = 'agachado';
+  else if (a.postura !== 'em_pe' && a.seg?.tipo !== 'rastejar') a.postura = 'em_pe';
+}
+
+// Âncora em espera que ouve passos (pista 'passos' recente e perto) vira o olhar para lá por `olharDur` s.
+// Só `a.olhar` muda: a espera, o alvo e a decisão continuam os mesmos (a patrulha já caça pistas por `interesse`).
+function ouvirPassos(p, a) {
+  const PS = p.R.passos;
+  if (!PS.ativo || a.papel !== 'ancora' || !a.espera || a.alvo || a.acao) return;
+  if (a.ouvindo && p.t < a.ouvindo.ate) { a.olhar = a.ouvindo.yaw; return; }
+  if (a.ouvindo) { a.ouvindo = null; a.olhar = a.espera.olhar; } // acabou de escutar: volta a vigiar a porta
+  let melhor = null, md = PS.olharDist;
+  for (const v of p.pistas.def) {
+    if (v.motivo !== 'passos' || p.t - v.t > PS.pistaIdade) continue;
+    const d = Math.hypot(v.x - a.x, v.y - a.y, v.z - a.z);
+    if (d < md) { md = d; melhor = v; }
+  }
+  if (!melhor) return;
+  const yaw = Math.atan2(-(melhor.x - a.x), -(melhor.z - a.z));
+  a.ouvindo = { yaw, ate: p.t + PS.olharDur };
+  a.olhar = yaw;
+  p.stats.viradas++;
+}
+
 // ------------------------------------------------------------------ posições de espera
 // Ocupa uma posição de espera livre da lista (as melhores primeiro) e fica olhando para a porta que ela vigia.
 function segurar(p, a, lista) {
@@ -175,7 +216,7 @@ function segurar(p, a, lista) {
     if (!livres.length) return false;
     a.espera = livres[Math.floor(p.rand() * Math.min(3, livres.length))];
   }
-  a.olhar = a.espera.olhar;
+  a.olhar = a.ouvindo && p.t < a.ouvindo.ate ? a.ouvindo.yaw : a.espera.olhar;
   a.coberto = false;
   p.irPonto(a, a.espera);
   return true;

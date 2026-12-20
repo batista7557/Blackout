@@ -21,6 +21,7 @@ export class Player {
     this.sprinting = false;
     this.aiming = false;
     this.moving = false;
+    this.eyeOffset = 0; // m somados à altura do olho (agachar no modo Sabotagem); 0 = igual ao Pátio 7
     this.bobTime = 0;
     this.recoil = new THREE.Vector2(); // recuo pendente (pitch,yaw)
     this.shake = 0;
@@ -44,7 +45,7 @@ export class Player {
   }
 
   get eye() {
-    return _eye.copy(this.position).setY(this.position.y + PLAYER.eye);
+    return _eye.copy(this.position).setY(this.position.y + PLAYER.eye + this.eyeOffset);
   }
 
   look(dx, dy) {
@@ -110,7 +111,7 @@ export class Player {
     const bobAmt = this.aiming ? 0.008 : 0.03;
     const bob = this.onGround ? Math.sin(this.bobTime * 2) * bobAmt * Math.min(1, hs / 5) : 0;
     this.camera.position.copy(this.position);
-    this.camera.position.y += PLAYER.eye + bob;
+    this.camera.position.y += PLAYER.eye + this.eyeOffset + bob;
     const sh = this.shake * this.shake;
     this.camera.rotation.set(
       this.pitch + (Math.random() - 0.5) * sh * 0.06,

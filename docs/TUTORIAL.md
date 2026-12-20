@@ -582,6 +582,65 @@ A/B final (vitória dos atacantes · mortes de atacante por partida · feridos s
 - Um teste de regeneração falhou porque o corredor tinha um laser. Cenário de teste = o mínimo possível de mundo.
 - Comentário `//` no meio de uma linha com código atrás engoliu o resto da linha: o Node acusou "campo privado" lá longe. Quando o erro de sintaxe parece absurdo, olhe o que acabou de editar.
 
+## Capítulo 13 — Agachar e passos como ruído
+
+### O problema
+
+Até aqui o duto de ventilação era só um caminho lento. Não havia motivo tático para escolhê-lo, nem para um defensor "escutar" a base. Andar não fazia barulho no núcleo (os passos existiam só no som da interface, e os bots não ouviam). A ideia: **andar faz ruído, a postura muda o raio, e o duto (rastejando) é silencioso.**
+
+### Modelagem
+
+1. **Medir o passo na distância andada**, não no tempo: a cada 2,3 m (a mesma passada do `Player`) o agente emite um ruído `tipo:'passo'`. Em pé raio 14, agachado 4, correndo (só o humano) 22, rastejando 0. Alternativa descartada: ruído por tempo — um bot lento faria passos demais e um agachado que anda 1,8× mais devagar teria o mesmo número de passos por metro andado só por acaso.
+2. **Agachar custa velocidade** (`postura.agachado.vel` 0,55: 1,8× o tempo). Sem custo ninguém andaria em pé. O custo entra no `#mover` como fração do `dt`, então tudo que já dependia de tempo (trechos, escada) continua certo.
+3. **Rastejar não é uma escolha:** o trecho `rastejar` do grafo já existia; basta o núcleo ler `a.seg.tipo` (`posturaDe`). O humano não tem trecho, então para ele vale a área do mapa (`mapa.areaEm` = duto).
+4. **Parede abafa:** só para `passo`, o ouvinte além de `raio × 0,5` precisa de linha de visão (`#visao`, que conta portas fechadas). O teste é caro, então não vale para tiros.
+5. **Uma pista por emissor:** a pista `'passos'` nova *substitui* a anterior do mesmo `de`. Sem isso, um atacante andando 20 m deixaria 9 pistas; com isso, a pista segue o atacante e a lista não cresce.
+6. **Bots:** `posturaBot` agacha o atacante na base, perto do spot-alvo (`agachar.distSpot`), sem alvo e sem inimigo conhecido por perto. A âncora em espera que ouve uma pista `'passos'` a menos de 15 m e com menos de 2 s vira o olhar para ela por 2 s (`ouvirPassos`); a patrulha já caçava pistas por `interesse()`.
+7. **Humano (GUI, não testada em navegador):** Ctrl (segurar; **C** é alternativa porque Ctrl+W fecha a aba e o navegador não deixa bloquear) agacha: olho 0,55 m mais baixo (`Player.eyeOffset`, padrão 0, o Pátio 7 não muda), 0,55× a velocidade, sem correr. `moverHumano(..., {postura, correndo})` leva isso ao núcleo, e `avisos.js` toca o passo dos outros a partir dos ruídos do núcleo (`r.raio`).
+
+### O que a medição pegou
+
+Com os números do plano (`distSpot` 20) o atacante agachava em todo o último trecho e a vitória dos atacantes **caiu de 60% para 36%** (400 partidas, semente 1). Isolando as peças:
+
+| Variante (400, semente 1) | Vitória atk |
+| --- | --- |
+| passos desligados (item 1) | 60,0% |
+| só passos, ninguém agacha (`distSpot` 0) | 61,3% |
+| agacha, mas na velocidade normal | 68,3% |
+| agacha a 20 m do spot (plano) | 36,3% |
+| agacha a 14 m | 42,8% |
+| agacha a 12 m | 48,8% |
+| agacha a 10 m (adotado) | 54,5% |
+| agacha a 6 m | 60,3% |
+
+**O ruído quase não pesa; o custo de velocidade do agachar pesa tudo.** Os bots atiram bem, então ouvir passos muda pouco o duelo (a âncora já guarda o ângulo); o que mexe no jogo é o atacante demorar para chegar ao spot. Adotei `distSpot` 10 **provisoriamente** (desvio do plano); a revisão mostrou que isso só mascara o G5 (ver abaixo).
+
+A/B final (`passos.ativo` true × false):
+
+| Amostra | Vitória atk (com × sem) | Mortes atk | Mortes def | Duração |
+| --- | --- | --- | --- | --- |
+| 400, semente 1 | 54,5% × 60,0% | 12,78 × 11,90 | 18,46 × 17,07 | 146 s × 132 s |
+| 400, semente 1001 | 51,3% × 65,3% | 12,84 × 11,72 | 18,36 × 16,57 | 146 s × 132 s |
+| 2000, semente 5001 | 52,4% × 64,6% | 12,80 × 11,71 | 18,37 × 16,92 | 145 s × 133 s |
+
+**Leitura corrigida (revisão):** a queda de vitória **não vem dos passos** (só ruído: +1,25 e +0,7 pontos, dentro do ruído amostral); vem do **agachar dos bots, que deixa o próprio ataque mais lento**. Mesmo com `distSpot` 10, o agachar tira 6,75 pontos na semente 1 e 14,7 na 1001 em relação a `distSpot=0` (61,25% e 66,0%, números do revisor). O custo de velocidade 0,55 é ruim para o bot em qualquer distância. Portanto **o item não "favorece a defesa" por tática, e o G5 segue pendência formal**: as faixas 51–55% acima estão mascaradas por um agachar mal calibrado, e `distSpot` 10 é **provisório**. Para o item 3: (a) resolver o G5 por N/regeneração; (b) rever a regra do agachar: só com ameaça provável (pista ou defensor conhecido a ≤ ~20 m sem contato visual), não sem informação; critério: agachar não pode baixar a vitória do ataque em relação a `distSpot=0`. Custo: ~300 ms por partida contra ~261 ms sem a mecânica (200 partidas isoladas: 1,15×).
+
+### 2e: o duto, e a métrica que não distinguiu
+
+- **Uso do duto não caiu:** 18,6% das entradas sem passos, 18,8% com (400, semente 1); em 2000 partidas, 5629 contra 5752 entradas (+2%). Está um pouco abaixo dos 25% de uma divisão igual, mas já estava antes.
+- **`stats.detectado[entrada]` (visto ou ouvido antes de sabotar) não separou o duto:** bueiro 82%, portão 88%, porta oeste 93%, duto 86% (2000). A métrica satura: câmeras, patrulhas e a própria chegada ao anel denunciam quase todo mundo. Para dizer *como*, `stats.detCausa[entrada]` guarda a causa da PRIMEIRA detecção (visão, câmera, passos, dano, laser) e `detSoma` a distância ao spot e os segundos desde que entrou (200 partidas, semente 1: porta oeste denunciada por câmera 329 de ~620, a 24 m do spot e 4 s após entrar; duto por visão 223, passos 115, laser 97, a 13,5 m e 11 s; bueiro e portão por visão, a 12–15 m). O critério "duto com a menor taxa" **não passou** (o bueiro tem a menor). Não ajusto o critério para passar; a métrica precisaria separar "detectado ao entrar" de "detectado depois".
+- **`custoRuido` (opcional) foi implementado e deixado desligado.** Somar 6 s à escada e ao cadeado leva o duto a 25,6% das entradas, mas empurra os atacantes para a porta hackeada e para o duto, e a vitória cai (51,0% na semente 1 e 47,0% na 1001, contra 54,5% e 51,3%; com 12 s, 46,5%). Como o duto não perdeu uso e o equilíbrio já estava na faixa, ligar só o enfraqueceria. Fica para o item 3 se precisar de alavanca.
+
+> **Lição:** um parâmetro de "cor" (passos audíveis) pode ser irrelevante e um parâmetro de "custo" (andar devagar) decidir tudo. Antes de ajustar o que parece o centro da mecânica, desmonte-a em peças e meça cada uma. E os números do plano são hipóteses: o plano dizia 20 m e a medição disse 10.
+
+### Detalhes que custaram tempo
+
+- Para testar o ruído sem combate, o teste empurra um `ruido` direto em `p.ruidos`: o que se mede é a percepção, não o caminhar. Um teste "andando de verdade" separado cobre a integração (e precisa de `manobra=true`, senão o bot parado em combate não anda).
+- A âncora virava o olhar, mas `segurar()` o devolvia à porta a cada decisão (0,5 s); o olhar de escuta mora em `a.ouvindo` e `segurar` o respeita.
+- `a.postura` já era lido pelo desenho com `??`; ao passar a valer 'em_pe' sempre, o ajoelhar do spot sumiu. Um valor padrão novo engole um uso antigo do campo.
+- O teste 2b media a distância até `p.agentes[3]` (um atacante morto, não o D4), e o 2d passava pelo motivo errado (a âncora virava pelo combate). Teste que passa não prova a causa: o 2d agora para no tick em que `ouvindo` nasce e exige `alvo` nulo e `stats.viradas === 1`.
+- A GUI não tem teste headless: só sintaxe (`node --check`) foi verificada. Ctrl+W/Ctrl+T o navegador não deixa bloquear fora de tela cheia (o `Input` pede Keyboard Lock ao entrar em tela cheia e faz `preventDefault` nos demais Ctrl+tecla); o `Input` já solta as teclas no `keyup`, no `blur` e ao perder o pointer lock.
+
 ## Checklist de arquitetura (até aqui)
 
 - [x] Regras escritas antes do código, ideias recusadas registradas.
@@ -596,5 +655,6 @@ A/B final (vitória dos atacantes · mortes de atacante por partida · feridos s
 - [x] Mira dos bots com limites humanos; dificuldade como tabela de números (capítulo 11).
 - [x] Testes headless (`npm test`), A/B por chave `ativo`, tabela de duelos (capítulo 12).
 - [x] Atacante recua e regenera (capítulo 12): reage por evento e volta pelo caminho; pendência: recalibrar N (atacantes em 60–65%).
+- [x] Passos são ruído, agachar e duto silencioso (capítulo 13): medir cada peça antes de calibrar; **o G5 segue pendência formal** (a queda de vitória vem do agachar lento dos bots, não dos passos).
 - [ ] Tablet do Operador.
 - [ ] Servidor de partida em rede.

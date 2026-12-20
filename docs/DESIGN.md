@@ -156,7 +156,9 @@ Interfaces dos minigames, ícones, minimapa e o efeito de imagem de câmera de s
 - **Regeneração do atacante** (seção 18): 6 HP/s, só depois de 6 s sem dano e sem alvo, até 70%, e só para atacantes. Vale também para o jogador atacante. Pendência: o recuo + regeneração levam os atacantes a 62–65% de vitória (G5: 45–55%); recalibrar N (ou a taxa) ao fim das mecânicas.
 - **Fogo amigo** (granadas, ainda não feitas): desligado.
 - **Drone atingível na doca:** ainda a decidir junto com o ajuste de vida dos objetos.
-- **Agachar e rastejar:** necessários no duto e num jogo tático. Os braços atuais não têm animação de agachar.
+- **Agachar e rastejar:** feito (seção 19). Falta animação própria de rastejar (usa a pose agachada) e tecla de agachar do humano só testada por sintaxe.
+- **`agachar.distSpot` 10 m (plano: 20):** provisório; mascara o G5 (ver seção 19). Reavaliar no item 3.
+- **`custoRuido` (2e):** implementado e desligado.
 
 ## 11. Núcleo da partida e bots (primeira versão)
 
@@ -208,7 +210,7 @@ O núcleo não usa three.js e usa uma semente, então a mesma semente reproduz a
 **Próximos passos sugeridos:**
 - ~~cobertura e posições de espera para âncoras~~ (seção 12);
 - ~~atacantes recuarem com pouca vida~~ (seção 18);
-- agachar e ruído de passos;
+- ~~agachar e ruído de passos~~ (seção 19);
 - ajustar a vida dos objetos;
 - mais de um mapa para comparar;
 - depois disso, o humano assume um bot (etapa 6).
@@ -490,3 +492,31 @@ Cerca de 11 a 14 feridos por partida. Primeira versão (gatilho tardio, avançan
 - **O ganho vem da regeneração, não da fuga.** Com `regen=false` (semente 1, 400): vitória dos atacantes 44,8%, mortes de atacante **13,42 contra 12,50** sem recuo (+7%) e a partida passa de ~120 s para 151 s. `regenTaxa` 3: 61%. `regenAte` e `regenAtraso` não tiveram efeito. Candidato para o Item 3: regeneração **só durante o recuo** (vitória dos atacantes 57,75% numa medição).
 - **Pendência formal (G5):** com o recuo os atacantes vencem **60–65%** (meta 45–55%): 60,0% e 65,3% nas faixas de 400 e 64,5% nas 2000. O N **não** foi recalibrado; fica para o Item 3. **Cada item seguinte deve informar a vitória dos atacantes nas duas faixas de sementes** (1 e 1001).
 - Custo: 262 ms por partida (100 partidas, execução isolada) contra 243 ms com o recuo desligado e ~196 ms na linha de base.
+
+## 19. Agachar e passos como ruído
+
+**Regras** (`REGRAS.passos`, `postura`, `agachar`, `custoRuido`; `passos.ativo=false` desliga tudo para o A/B):
+
+| Chave | Valor | Significado |
+| --- | --- | --- |
+| `passos.passada` | 2,3 m | cada passada andada gera um ruído `tipo:'passo'` |
+| `passos.raio` | em pé 14, agachado 4, rastejando 0, correndo 22 | raio de audição; correndo só vale para o humano |
+| `passos.paredeFator` | 0,5 | ouvinte além de `raio × 0,5` precisa de linha de visão (portas fechadas contam) |
+| `passos.pistaIdade`, `olharDur`, `olharDist` | 2 s, 2 s, 15 m | âncora em espera ouve pista `'passos'` recente e vira o olhar |
+| `postura.agachado.vel` | 0,55 | agachado leva 1,8× o tempo |
+| `agachar.distSpot` / `semContato` / `distContato` | **10 m** (plano: 20) / 3 s / 15 m | atacante na base agacha perto do spot-alvo, sem alvo e sem inimigo conhecido por perto |
+| `custoRuido` | desligado (6 s escada e cadeado) | 2e: rota silenciosa preferida; ver abaixo |
+
+**Núcleo:** `a.postura` ('em_pe' | 'agachado' | 'rastejando'), `a.andado`, `a.correndo`, `posturaDe`/`raioPasso`; no duto a postura é sempre rastejando (para o humano, pela área). A pista `'passos'` é **uma por emissor** (a nova substitui a anterior). `stats.detectado[entrada]`, `stats.passosOuvidos` e `stats.viradas` medem o efeito. `moverHumano(a, x, y, z, yaw, movendo, { postura, correndo })` tem 3º argumento opcional. Campos novos zerados em `#reaparecer`.
+
+**Bots:** `posturaBot` (agachar) e `ouvirPassos` (âncora em espera vira o olhar por 2 s; `segurar` respeita `a.ouvindo`).
+
+**Humano (GUI, não testada em navegador):** Ctrl (segurar; ou C, porque Ctrl+W fecha a aba fora da tela cheia) agacha: `Player.eyeOffset` -0,55 m (padrão 0: o Pátio 7 não muda), velocidade × 0,55, sem correr; `avisos.js` toca o passo dos outros a partir dos ruídos do núcleo (`r.raio`; o contador por desenho só roda com `passos.ativo=false`). O desenho usa a pose agachada para 'agachado' e 'rastejando'. Ctrl+W e similares são atalhos do navegador; o código só lê a tecla.
+
+**Ressalva da revisão:** o item **não favorece a defesa por tática**: o ruído dos passos quase não muda a vitória (+1,25/+0,7 pontos, ruído amostral); a queda vem do agachar dos bots, que os deixa mais lentos (com `distSpot` 10: −6,75 na semente 1 e −14,7 na 1001 contra `distSpot=0`). **G5 segue pendência formal**; `distSpot` 10 é provisório. Item 3: resolver o G5 por N/regeneração e rever o agachar (só com ameaça provável; não pode baixar a vitória do ataque em relação a `distSpot=0`).
+
+**Medição** (vitória dos atacantes, com × sem passos): 400 sem. 1: 54,5% × 60,0%; 400 sem. 1001: 51,3% × 65,3%; 2000 sem. 5001: 52,4% × 64,6%. Mortes de atacante +0,9 a +1,1 por partida; duração ~146 s contra ~132 s. Com `distSpot` 20 (plano) caía a 36%: **o custo de velocidade do agachar pesa, o ruído quase não** (só passos: 61,3%; agachar sem custo: 68,3%). Tempo: ~300 ms por partida contra ~261 ms (1,15×).
+
+**2e (rota silenciosa):** uso do duto 18,8% das entradas com passos contra 18,6% sem; `detectado` (2000): bueiro 82%, portão 88%, porta oeste 93%, duto 86%. `stats.detCausa`/`detSoma` registram causa, distância ao spot e tempo da 1ª detecção por entrada. A métrica satura (câmeras e patrulhas denunciam quase todos) e **o duto não tem a menor taxa**: critério não atendido. `custoRuido` ligado (6 s) leva o duto a 25,6% das entradas, mas baixa a vitória dos atacantes em ~3,5 a 4 pontos: deixado desligado.
+
+**Em aberto:** o humano defensor ouve passos pelos ruídos do núcleo, mas não há som diferente para agachado; o corpo agachado não diminui a exposição (`exposicaoEm`/`#ve` seguem com a altura em pé; opcional 9 do plano, não feito); o atacante humano na superfície também faz ruído de passos (só ouvido por defensores na base, pelo raio 3D).

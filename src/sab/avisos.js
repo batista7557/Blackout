@@ -1,7 +1,7 @@
 // O que o jogador percebe além do que está na tela: a direção de onde veio o dano e os sons da partida.
 // Só lê o estado da partida (a única exceção é consumir `a.golpes`, a fila de golpes recebidos).
 // Alarmes globais só para quem o núcleo avisa (os defensores); o resto é ouvido por distância. Tiros, portas,
-// escada e minas seguem os ruídos do núcleo; passos e sabotagem/reparo os bots não ouvem (só o jogador).
+// escada, minas e passos seguem os ruídos do núcleo; sabotagem/reparo os bots não ouvem (só o jogador).
 import * as THREE from 'three';
 
 const DUR_DANO = 1.5;      // s que o indicador de dano fica na tela
@@ -32,7 +32,7 @@ export class Avisos {
     if (this.p.fim) return;
     this.#ruidos();
     this.#trabalhos();
-    this.#passosDosOutros();
+    if (!this.p.R.passos.ativo) this.#passosDosOutros(); // sem a mecânica no núcleo, mantém os passos contados pelo desenho
   }
 
   // ------------------------------------------------------------------ direção do dano
@@ -97,6 +97,8 @@ export class Avisos {
       this.ouvidos.add(r);
       if (r.tipo === 'escada' && r.de !== this.a.id) this.#em(r.x, r.y, r.z, r.raio, () => this.audio.escada());
       else if (r.tipo === 'explosao') this.#em(r.x, r.y, r.z, r.raio, () => this.audio.explosion(0));
+      // passos dos outros: o raio vem do núcleo (em pé 14, agachado 4, correndo 22; rastejando não gera ruído)
+      else if (r.tipo === 'passo' && r.de !== this.a.id) this.#em(r.x, r.y, r.z, r.raio, () => this.audio.passoDeOutro());
     }
   }
 

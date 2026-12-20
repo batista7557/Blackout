@@ -135,6 +135,8 @@ export class Humano {
   #reaparecer() {
     const a = this.a;
     this.player.reset(new THREE.Vector3(a.x, a.y + 0.05, a.z), { hp: a.hpMax, speed: this.p.R.papeis[a.papel].vel ?? 1 });
+    this.velBase = this.player.speedMul;
+    this.player.eyeOffset = 0;
     // atacante: de frente para a base; defensor: virado para a saída norte do quartel (átrio)
     this.player.yaw = a.time === 'atk' ? Math.atan2(a.x, a.z) : 0;
     this.weapons.setLoadout(this.kit);
@@ -157,18 +159,27 @@ export class Humano {
     if (!this.vivoAntes) { this.vivoAntes = true; this.#reaparecer(); this.hpVisto = a.hp; }
 
     const inp = travado && !this.minigame ? this.input : MUDO;
+    this.agachado = false;
     if (travado) {
       if (!this.minigame) this.player.look(this.input.mouse.dx, this.input.mouse.dy);
       this.player.input = inp;
       if (!this.minigame) usarEscada(this.player, this.input, this.mapa.escadas);
-      this.player.update(dt, !this.input.mouse.left);
+      // Ctrl (segurar; C é a alternativa porque Ctrl+W fecha a aba): agachar. Só lê o estado da tecla; Input já solta tudo no keyup, no blur e ao perder o pointer lock. Olho mais baixo, mais devagar, sem correr; os passos viram ruído de raio menor (núcleo)
+      const agachado = !this.minigame && this.p.R.passos.ativo && (this.input.key('ControlLeft') || this.input.key('ControlRight') || this.input.key('KeyC'));
+      this.player.eyeOffset += ((agachado ? -0.55 : 0) - this.player.eyeOffset) * Math.min(1, dt * 12);
+      this.player.speedMul = this.velBase * (agachado ? this.p.R.postura.agachado.vel : 1);
+      this.agachado = agachado;
+      this.player.update(dt, !this.input.mouse.left && !agachado);
       this.weapons.update(dt, inp, this.player);
     }
     // correndo: a visão abre um pouco (sensação de velocidade)
     const fovAlvo = this.fovBase + (this.player.sprinting && this.player.horizontalSpeed > 1 ? 9 : 0);
     if (Math.abs(this.camera.fov - fovAlvo) > 0.05) { this.camera.fov += (fovAlvo - this.camera.fov) * Math.min(1, dt * 8); this.camera.updateProjectionMatrix(); }
     const pos = this.player.position;
-    p.moverHumano(a, pos.x, pos.y, pos.z, this.player.yaw, this.player.moving);
+    p.moverHumano(a, pos.x, pos.y, pos.z, this.player.yaw, this.player.moving, {
+      postura: this.agachado ? 'agachado' : 'em_pe',
+      correndo: this.player.sprinting && this.player.horizontalSpeed > 1,
+    });
 
     // dano recebido
     if (a.hp < this.hpVisto - 0.01) { this.danoFlash = Math.min(1, this.danoFlash + (this.hpVisto - a.hp) / 40); this.player.shake = Math.min(1, this.player.shake + 0.4); this.audio.hurt(); }

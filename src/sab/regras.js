@@ -45,6 +45,17 @@ export const REGRAS = {
   // Atacante ferido recua pela trilha por onde veio e se regenera (só atacantes; ver docs/TUTORIAL.md, cap. 12).
   // ativo=false desliga tudo (A/B). vida: fração que dispara o recuo; regen*: HP/s depois de regenAtraso s sem dano, até regenAte.
   recuo: { ativo: true, vida: 0.4, maxDur: 12, trilha: 10, passosAtras: [2, 5], regen: true, regenAtraso: 6, regenTaxa: 6, regenAte: 0.7, terminarSabotagem: 0.8 },
+  // Passos são ruído (cap. 13): a cada `passada` m andados o agente faz um ruído 'passo' de raio conforme a postura.
+  // Atrás de parede o raio cai (paredeFator); a pista 'passos' é uma por emissor e vale `pistaIdade` s para a âncora virar o olhar.
+  // ativo=false: sem passos e sem agachar (A/B). O duto (rastejando) é silencioso.
+  passos: { ativo: true, passada: 2.3, raio: { em_pe: 14, agachado: 4, rastejando: 0, correndo: 22 }, paredeFator: 0.5, pistaIdade: 2, olharDur: 2, olharDist: 15 },
+  postura: { agachado: { vel: 0.55 } },
+  // PROVISÓRIO (item 3 deve rever): o atacante se agacha perto do spot-alvo, na base, se ninguém que ele saiba está a menos de
+  // `distContato` m há `semContato` s. Ressalva: isto NÃO favorece a defesa; só deixa o próprio ataque mais lento (vel 0,55).
+  // distSpot=0 desliga o agachar dos bots (a vitória do ataque volta a ~61–66%). Plano pedia 20 m; 10 é só para a vitória não cair demais.
+  agachar: { distSpot: 10, semContato: 3, distContato: 15 },
+  // 2e: segundos somados ao custo da escada e do cadeado para os atacantes (rota silenciosa preferida). Desligado: ver cap. 13
+  custoRuido: { ativo: false, escada: 6, cadeado: 6 },
   espera: { troca: 40 },     // âncoras trocam de posição de espera a cada tanto
     memoria: 10,               // quanto tempo uma informação sobre o inimigo vale
 

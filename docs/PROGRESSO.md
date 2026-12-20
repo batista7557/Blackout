@@ -21,7 +21,7 @@ Ambiente: só JS puro (Vite/binários nativos bloqueados pelo Smart App Control)
 |---|---|---|---|
 | 0 | Infra de testes/simulador | Feito e aprovado | 0 |
 | 1 | Atacantes recuam com pouca vida | CONCLUÍDO: ressalvas aplicadas, `npm test` 17/17, `npm run mapa` OK, teste Haiku passou (determinismo, robustez). Pendência: G5 (vitória atk 60–65%) → item 3 | 1 |
-| 2 | Agachar + passos como ruído (duto) | Não iniciado | 0 |
+| 2 | Agachar + passos como ruído (duto) | APROVADO COM RESSALVAS (revisor Opus); ressalvas aplicadas; teste Haiku passou (32/32, mapa OK). Vitória atk com × sem: sem.1 54,5% × 60,0%; sem.1001 51,3% × 65,3%; 2000/5001 52,4% × 64,6%. `agachar.distSpot` 10 (plano 20: dava 36%). 2e: duto não teve a menor taxa de detecção (métrica satura); `custoRuido` desligado. GUI (Ctrl agacha) só verificada por sintaxe | 0 |
 | 5 | Esperas em corredores e anel | Não iniciado | 0 |
 | 4 | Bots checam cantos + granada/flash | Não iniciado | 0 |
 | 3 | HP dos objetos + rebalanceamento (N de mortes) | Não iniciado | 0 |
@@ -36,9 +36,8 @@ Ordem a seguir: 2 → 5 → 4 → 3 (cada um: desenvolver → revisar → testar
 - Ressalvas finais pedidas ao dev (confira se foram aplicadas): (1) trocar métrica 1d para feridos salvos (`stats.feridos`/`feridosSalvos`), meta antiga de 50% abandonada; (2) plano C do recuo só para nós mais distantes das ameaças; (3) docs: parágrafo duplicado em DESIGN, gatilho por evento, regeneração; (4) meia-volta herdar tipo/velocidade do trecho (duto); (5) teste 1b não aceitar `!a1.vivo`.
 
 ## Próximo passo
-**O usuário pediu para NÃO começar o Item 2 ainda — aguardar autorização explícita.**
-Quando autorizado: Item 2 conforme `docs/PLANO-IA-BOTS.md` (dev Sonnet medium → revisão Opus → teste Haiku). Informar a vitória atk nas seeds 1 e 1001.
-Commit: ainda não feito (usuário não autorizou). Alterações estão no worktree da branch `batista7557/Blackout`; abrir essa pasta no VS Code para ver no Source Control.
+Item 2 CONCLUÍDO (dev → revisão Opus com ressalvas aplicadas → teste Haiku: 32/32, mapa OK, A/B e robustez conferidos; GUI/navegador NÃO testados visualmente). O usuário comitou o item 1 como 58466ae na main de C:\dev\blackout; o item 2 está só como alterações pendentes lá. Próximo item na ordem: 5 (esperas) — aguardar autorização do usuário. Cada item seguinte informa a vitória atk nas seeds 1 e 1001. **G5 segue pendência formal**: o 51–55% do item 2 está MASCARADO pelo agachar lento dos bots (`distSpot` 10, provisório; com `distSpot=0` a vitória é 61,25% seed 1 e 66,0% seed 1001; o ruído dos passos quase não pesa). Para o item 3: (a) resolver o G5 por N/regeneração; (b) rever o agachar: só com ameaça provável (pista ou defensor conhecido a ≤ ~20 m sem contato visual); critério: agachar não pode baixar a vitória do ataque em relação a `distSpot=0`. 2e: métrica satura, `custoRuido` desligado.
+Commits: o usuário comita por conta própria (não comitar sem pedido). Trabalho em C:\dev\blackout (Changes) e espelho no worktree do Orca.
 
 Resultado do teste Haiku (item 1, 400 partidas): seed 1 com/sem recuo: vitória atk 60,0%/52,5%, mortes atk 11,90/12,50, feridos salvos 4,36/1,19. Seed 1001: 65,25%/43,25%, 11,72/13,46, 4,44/1,29. Observação: ganho em mortes varia muito entre seeds (−4,8% vs −12,9%); `recuo.vida=0.9` gera ~45 recuos/partida e `recuo.maxDur=1` leva a 80% de vitória atk (extremos, sem travar).
 

@@ -165,8 +165,8 @@ export class VisualPartida {
       const maos = tarefa === 'tablet' ? 'tablet' : tarefa ? 'digitar' : null;
       b.corpo.animar({
         vivo: a.vivo,
-        // `a.postura` fica reservado para agachar/rastejar; mexer num spot ou porta é de joelhos
-        postura: a.postura ?? (maos === 'digitar' ? 'agachado' : 'em_pe'),
+        // `a.postura` (núcleo): 'agachado' e 'rastejando' (no duto) usam a pose agachada; em pé, só mexer num spot ou porta é de joelhos
+        postura: a.postura === 'agachado' || a.postura === 'rastejando' || maos === 'digitar' ? 'agachado' : 'em_pe',
         maos,
         mirando: !!alvo || tSim - b.tiroEm < 0.8 || !!(a.livre && a.espera),
         pitch: Math.max(-0.7, Math.min(0.7, pitch)),
