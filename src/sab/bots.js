@@ -29,6 +29,7 @@ export function atualizarBots(p) {
   if (p.tick % 5 === 0) comandantes(p);
   for (const a of p.agentes) {
     if (!a.vivo || a.humano) continue;
+    if (a.querRecuar) gatilhoRecuo(p, a); // evento: acabou de cruzar o limite de vida (uma vez, na hora)
     if (a.alvo?.ent === 'agente' && p.t >= a.proxCobertura && (!a.acao || a.acao.tipo === 'sabotar' || a.acao.tipo === 'reparar')) taticaCombate(p, a);
     if (p.t < (a.escondidoAte ?? 0)) continue; // escondido: espera um pouco antes de voltar
     const ocioso = !a.caminho.length && !a.seg && !a.acao;
@@ -68,11 +69,20 @@ function comandantes(p) {
 function taticaCombate(p, a) {
   const C = p.R.cobertura;
   a.proxCobertura = p.t + C.intervalo * (0.8 + 0.4 * p.rand());
-  if (a.manobra) return;
+  const RC = p.R.recuo;
+  const recuo = a.time === 'atk' && RC.ativo && a.hp < a.hpMax * RC.vida;
+  if (a.manobra && !recuo) return;
   const ameacas = a.visiveis.filter((b) => b.ent === 'agente' && b.vivo)
     .sort((u, v) => Math.hypot(u.x - a.x, u.z - a.z) - Math.hypot(v.x - a.x, v.z - a.z))
     .slice(0, 3).map((b) => ({ x: b.x, y: b.y + 1.6, z: b.z }));
   if (!ameacas.length) return;
+  if (recuo) {
+    // quase pronto para concluir a sabotagem: não recua. Na prática o 1º tiro já cancelou a ação (dano) e, com alvo, a
+    // sabotagem não progride: vira "fica parado no spot e briga"; ao acabar o combate o bot volta a sabotar.
+    if (sabotagemQuaseNoFim(p, a)) return;
+    recuar(p, a, ameacas);
+    return;
+  }
   const fugir = a.hp < a.hpMax * C.vidaFugir;
   const c = p.buscarCobertura(a, ameacas, fugir ? 'esconder' : 'combater');
   if (!c) return;
@@ -82,6 +92,78 @@ function taticaCombate(p, a) {
   p.stats.coberturas++;
   a.coberto = true;
   if (fugir) a.escondidoAte = p.t + 3 + p.rand() * 2;
+}
+
+// ------------------------------------------------------------------ recuo
+// sabotando (ou foi interrompido por um tiro há menos de 4 s) um spot com progresso >= terminarSabotagem?
+function sabotagemQuaseNoFim(p, a) {
+  const id = a.acao?.tipo === 'sabotar' ? a.acao.spot : (a.ultimaSab && p.t - a.ultimaSab.t < 4 ? a.ultimaSab.spot : null);
+  const s = id && p.spots.find((x) => x.id === id);
+  return !!s && s.progresso >= p.R.recuo.terminarSabotagem && s.estado !== 'sabotado';
+}
+
+// Gatilho por evento: `dano()` marcou `querRecuar` quando o atacante cruzou o limite. Recua UMA vez, agora; as
+// reavaliações seguintes seguem o ritmo de `proxCobertura` (taticaCombate). Ameaças: o que ele vê, ou o autor do tiro.
+function gatilhoRecuo(p, a) {
+  const q = a.querRecuar;
+  a.querRecuar = null;
+  if (a.recuando || !p.R.recuo.ativo || a.humano || a.acao?.tipo === 'tablet') return;
+  if (sabotagemQuaseNoFim(p, a)) return;
+  let ameacas = a.visiveis.filter((b) => b.ent === 'agente' && b.vivo)
+    .sort((u, v) => Math.hypot(u.x - a.x, u.z - a.z) - Math.hypot(v.x - a.x, v.z - a.z))
+    .slice(0, 3).map((b) => ({ x: b.x, y: b.y + 1.6, z: b.z }));
+  if (!ameacas.length && q.de) ameacas = [{ x: q.de.x, y: q.de.y + (q.de.agente ? 1.6 : 0.4), z: q.de.z }];
+  if (!ameacas.length) return;
+  a.proxCobertura = p.t + p.R.cobertura.intervalo * (0.8 + 0.4 * p.rand());
+  recuar(p, a, ameacas);
+}
+
+// Atacante com pouca vida volta pela trilha por onde veio, até um nó (2 a 5 passos atrás) que as ameaças não vejam,
+// e lá fica se regenerando (a regeneração mora no núcleo). Sem trilha, esconde-se na cobertura mais próxima.
+function recuar(p, a, ameacas) {
+  const RC = p.R.recuo;
+  const naBase = a.y < -1;
+  let escolhido = null;
+  for (let k = RC.passosAtras[0]; k <= RC.passosAtras[1]; k++) {
+    const i = a.trilha.length - 1 - k;
+    if (i < 0) break;
+    const n = p.mapa.nos[a.trilha[i]];
+    if (naBase && n.y > -1) continue; // nunca recua para a superfície pela escada
+    if (ameacas.every((t) => p.exposicaoEm(n.x, n.y, n.z, t) === 0)) { escolhido = { n, i }; break; }
+  }
+  let cobertura = null;
+  if (!escolhido) {
+    cobertura = p.buscarCobertura(a, ameacas, 'esconder');
+    if (!cobertura) {
+      // plano C: nem nó escondido nem cobertura. Foge pela trilha só para um nó MAIS LONGE de todas as ameaças do que
+      // a posição atual (nunca em direção a elas); se não houver, fica e briga, sem recuar.
+      const dMin = (x, z) => Math.min(...ameacas.map((t) => Math.hypot(t.x - x, t.z - z)));
+      const atual = dMin(a.x, a.z);
+      for (let k = RC.passosAtras[1]; k >= RC.passosAtras[0]; k--) {
+        const i = a.trilha.length - 1 - k;
+        if (i < 0) continue;
+        const n = p.mapa.nos[a.trilha[i]];
+        if (naBase && n.y > -1) continue;
+        if (dMin(n.x, n.z) > atual + 1) { escolhido = { n, i }; break; }
+      }
+      if (!escolhido) return;
+    }
+  }
+  if (!a.recuando) { a.recuando = { ate: p.t + RC.maxDur }; p.stats.recuos++; }
+  soltar(a);
+  a.acao = null;
+  if (escolhido) { a.trilha.length = escolhido.i + 1; p.voltar(a, escolhido.n.id); }
+  else { p.voltarAoNo(a); p.irPonto(a, cobertura, { manobra: true }); } // meia-volta, não avança até o nó da frente
+  a.coberto = true;
+}
+
+// terminou o recuo? (vida recuperada, tempo, ou calmaria com aliado por perto)
+function recuoTerminou(p, a) {
+  const RC = p.R.recuo;
+  if (a.hp >= a.hpMax * RC.regenAte - 1e-6 || p.t > a.recuando.ate) return true;
+  // p.inimigos.atk é o conhecimento do TIME atacante (visto por qualquer um ou avisado), não só o que este bot vê
+  for (const v of p.inimigos.atk.values()) if (p.t - v.t <= 4) return false;
+  return p.agentes.some((o) => o !== a && o.vivo && o.time === 'atk' && Math.hypot(o.x - a.x, o.y - a.y, o.z - a.z) < 12);
 }
 
 // ------------------------------------------------------------------ posições de espera
@@ -103,6 +185,11 @@ function soltar(a) { a.espera = null; a.olhar = null; }
 
 // ------------------------------------------------------------------ atacantes
 function atacante(p, a) {
+  if (a.recuando) {
+    if (!recuoTerminou(p, a)) return; // recuando: não persegue o objetivo
+    a.recuando = null;
+    p.stats.recuosSobreviveu++;
+  }
   if (a.alvo || a.acao?.tipo === 'abrir') return;
   const id = p.cmdAtk.alvos[a.esquadrao];
   const s = p.spots.find((x) => x.id === id);

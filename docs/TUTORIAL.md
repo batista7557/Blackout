@@ -525,6 +525,63 @@ Sem modelo nem clipes de animação, o personagem é feito de caixas e a pose é
 
 A hitbox veio junto: em vez de uma cápsula fixa, ela é lida da pose, e um teste dispara milhares de raios contra o desenho e contra a hitbox para comparar (poucos por cento do corpo ficam de fora). **O que o jogador vê é o que ele acerta**, e isso precisa ser medido, não presumido.
 
+## Capítulo 12 — Testes, A/B e o atacante que recua
+
+### Primeiro a régua, depois a mudança
+
+Antes de mexer no comportamento, o projeto ganhou o que faltava para **provar** que uma mudança funciona:
+
+- **`npm test`** (`node --test`, sem biblioteca nenhuma): o ambiente não roda Vite nem binários nativos, e o executor de testes do Node basta. `tests/util.mjs` monta partidas pequenas: `cenario` mata todos menos os agentes escolhidos, `colocar` põe alguém num nó, `rodar` avança segundos.
+- **Determinismo como teste** (mesma semente duas vezes, eventos idênticos) e um **detector de travas** (bot parado mais de 15 s sem motivo, em 30 partidas). Sem isso, cada mecanismo novo é uma chance de quebrar as partidas reproduzíveis sem ninguém notar.
+- **`--regra=caminho=valor`** no simulador: o mesmo código, com a regra ligada e desligada. Por isso **toda mecânica nova tem uma chave `ativo`**: o A/B é um parâmetro, não uma segunda versão do programa.
+- **Tabela de duelos**: ao morrer, anota-se "estado do autor > estado do alvo". Medir só "vitória 55%" não diz *por que*; a tabela diz quem está ganhando as trocas (em espera, entrando, recuando...).
+- **Referência das esperas de sala** (`tests/esperas-salas.ref.json`), gerada antes de tocar nas esperas: a calibração das âncoras (capítulo 9) depende delas, e um teste é a forma barata de proteger isso.
+
+> **Lição:** meça antes de mudar e deixe a chave de ligar/desligar dentro da regra. A comparação A/B só vale se o único jeito de mudar é o parâmetro.
+
+**Linha de base** (antes do recuo, 400 partidas cada): semente 1, atacantes 53%, mortes 12,5 (atk) × 14,7 (def), 196 ms por partida; semente 1001, atacantes 43%, 13,5 × 14,8. Dez pontos de diferença entre duas faixas do mesmo jogo: é **ruído de amostra**, e é por isso que o critério de equilíbrio olha 2000 partidas antes de concluir.
+
+### O problema
+
+Os defensores matavam mais do que morriam em espera, e o atacante ferido seguia em frente (ou parava para sabotar) até morrer. Uma pessoa recuaria. O modelo foi:
+
+1. **Lembrar o caminho** (`a.trilha`, até 10 nós): o jeito mais simples de saber "para onde voltar" sem calcular nada novo. A alternativa, buscar a cobertura mais próxima, já existia e vira o plano B.
+2. **Escolher** o primeiro nó entre 2 e 5 passos atrás que nenhuma ameaça enxerga (a mesma `exposicaoEm` da cobertura).
+3. **Atirar andando para trás**: o movimento do núcleo parava quem tinha alvo; um recuo parado seria só ficar de alvo. Daí o `!a.recuando` em `#mover`.
+4. **Regenerar**: sem isso o ferido volta ao combate no mesmo estado. A regeneração só começa 6 s depois do último dano e sem alvo, e vai até 70%: não é cura total, para o recuo ter custo.
+5. Exceções: sabotagem com 80% ou mais de progresso termina; nunca recua para a superfície pela escada.
+
+### O que a medição pegou (duas voltas)
+
+**Primeira versão:** o recuo só era avaliado dentro da lógica de cobertura (a cada ~1,2 s, e só com alvo) e usava `ir()`. A/B com 2000 partidas: vitória 55,0% × 50,2%, mortes de atacante 12,39 × 12,79 (−3%), só 35% dos recuos terminando vivos. Eu atribuí isso a "dois tiros bastam a 40 de vida". **A revisão achou duas causas que eu não vi:**
+1. **Gatilho atrasado:** 48% dos atacantes salváveis morriam *sem o recuo começar*; o atraso mediano era 0,7 s (p90 4,3 s). A decisão estava presa a um relógio feito para outra coisa (trocar de cobertura).
+2. **Meia-volta que não era:** `ir()` calcula o caminho a partir do nó *à frente* do trecho atual. Em 70% dos casos o "recuo" começava andando em direção ao inimigo.
+
+**Correção:** o dano agora *anuncia* o evento (`querRecuar`, uma vez, quando a vida cruza o limite) e o bot reage na hora; `voltar()` troca o trecho atual por um reto até o nó de onde veio. Tentar "reagir a cada tick" tinha piorado tudo antes, porque cada chamada cortava a trilha e escolhia um destino mais para trás: o gatilho precisa ser imediato **e único**.
+
+**A métrica também estava errada.** "Sobreviveu / recuos" mede *episódios*, e o recuo se repete (5 para 14 por partida: o ferido sai por calmaria com pouca vida, volta, apanha, recua). Pior: sem regeneração essa taxa **subia** (54%) enquanto os atacantes morriam 7% *mais*. Troquei a unidade: **atacantes feridos** (os que cruzam 40% de vida, contados também com o recuo desligado) e a fração deles que se salva (chega a 70% ou vive 15 s). A meta antiga de 50% foi abandonada.
+
+A/B final (vitória dos atacantes · mortes de atacante por partida · feridos salvos):
+
+| Amostra | Com recuo | Sem recuo |
+| --- | --- | --- |
+| 400, semente 1 | 60,0% · 11,90 · 31,9% | 52,5% · 12,50 · 10,9% |
+| 400, semente 1001 | 65,3% · 11,72 · 32,7% | 43,3% · 13,46 · 11,0% |
+| 2000, semente 5001 | 64,5% · 11,71 · 32,6% | 50,2% · 12,79 · 10,8% |
+
+- Feridos salvos triplicam e as mortes de atacante caem 8,4% nas 2000 partidas (4,8% na faixa de 400 da semente 1: no limite do critério).
+- **O equilíbrio saiu da faixa** (60–65% dos atacantes; meta 45–55%) e **o ganho vem da regeneração**: com `regen=false` a vitória cai para 44,8%, as mortes de atacante *sobem* 7% (13,42 contra 12,50) e a partida vai de ~120 s a 151 s. Quem recua sem se curar só perde tempo. `regenAte` e `regenAtraso` não mexem no resultado; `regenTaxa` 3 dá 61%; regenerar **só durante o recuo** deu 57,75%, candidato para o Item 3. O N não foi recalibrado: pendência formal, e cada item seguinte informa a vitória dos atacantes nas duas faixas de sementes.
+- A tabela de duelos não mostrava `*>sabotando`: `dano()` cancelava a ação *antes* de anotar o estado do alvo. Medir exige anotar o estado antes de a medição mexer nele.
+- O plano C do recuo (sem nó escondido nem cobertura) podia levar o atacante *até o inimigo*; agora só aceita nó mais longe das ameaças. A meia-volta agora herda o tipo e a velocidade do trecho (no duto continua rastejando).
+
+> **Lição:** numa decisão tática, atraso e direção importam tanto quanto a regra. Um gatilho por *evento* (o dano avisa) reage na hora; um gatilho por *relógio* herdado de outra mecânica chega tarde. E, antes de culpar o modelo ("dois tiros bastam"), meça *quando* a decisão ocorre e *para onde* o corpo vai. Meu primeiro diagnóstico estava certo pela metade.
+
+### Detalhes que custaram tempo
+
+- Um teste de "o bot recua ao ver o inimigo" falhou porque o bot de teste *já andava* para o objetivo e virava as costas ao defensor. Para testar um comportamento, é preciso **prender os outros** (`escondidoAte`) ou o teste mede outra coisa.
+- Um teste de regeneração falhou porque o corredor tinha um laser. Cenário de teste = o mínimo possível de mundo.
+- Comentário `//` no meio de uma linha com código atrás engoliu o resto da linha: o Node acusou "campo privado" lá longe. Quando o erro de sintaxe parece absurdo, olhe o que acabou de editar.
+
 ## Checklist de arquitetura (até aqui)
 
 - [x] Regras escritas antes do código, ideias recusadas registradas.
@@ -537,5 +594,7 @@ A hitbox veio junto: em vez de uma cápsula fixa, ela é lida da pose, e um test
 - [x] Simulação em massa + diagnóstico por mecanismo.
 - [x] Humano assumindo um agente (capítulo 10).
 - [x] Mira dos bots com limites humanos; dificuldade como tabela de números (capítulo 11).
+- [x] Testes headless (`npm test`), A/B por chave `ativo`, tabela de duelos (capítulo 12).
+- [x] Atacante recua e regenera (capítulo 12): reage por evento e volta pelo caminho; pendência: recalibrar N (atacantes em 60–65%).
 - [ ] Tablet do Operador.
 - [ ] Servidor de partida em rede.

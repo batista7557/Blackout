@@ -38,7 +38,7 @@ export class Partida {
     this.ruidos = [];             // { x, y, z, raio, time, t }
     this.inimigos = { atk: new Map(), def: new Map() }; // o que cada time sabe: id -> { x, y, z, t }
     this.pistas = { atk: [], def: [] };                 // posições suspeitas: { x, y, z, t, motivo }
-    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0 };
+    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0, recuos: 0, recuosSobreviveu: 0, feridos: 0, feridosSalvos: 0, duelos: {} };
     this.cacheExp = new Map();
 
     // portas trancadas (entradas da base)
@@ -126,6 +126,19 @@ export class Partida {
       a.ux = a.x; a.uz = a.z;
       a.spray = Math.max(0, (a.spray ?? 0) - this.R.mira.recuperacao * dt);
     }
+    // regeneração (só atacantes): um tempo sem dano e sem alvo e a vida volta até `regenAte` da máxima
+    const RC = this.R.recuo;
+    // ferido "salvo": chegou a regenAte da vida ou sobreviveu 15 s depois de cruzar o limite
+    for (const a of this.agentes) {
+      if (a.ferido && a.vivo && (a.hp >= a.hpMax * RC.regenAte || this.t - a.ferido.t >= 15)) { this.stats.feridosSalvos++; a.ferido = null; }
+    }
+    if (RC.ativo && RC.regen) {
+      for (const a of this.agentes) {
+        if (!a.vivo || a.time !== 'atk' || a.alvo || this.t - a.ultimoDano <= RC.regenAtraso) continue;
+        const teto = a.hpMax * RC.regenAte;
+        if (a.hp < teto) a.hp = Math.min(teto, a.hp + RC.regenTaxa * dt);
+      }
+    }
     for (const o of this.objetos) o.spray = Math.max(0, (o.spray ?? 0) - this.R.mira.recuperacao * dt);
     for (const a of this.agentes) {
       if (!a.vivo) continue;
@@ -148,6 +161,7 @@ export class Partida {
       vivo: true, hp: a.hpMax, no, seg: null, caminho: [], destino: null, acao: null, alvo: null, visiveis: [],
       x: n.x, y: n.y, z: n.z, parado: false, protegidoAte: this.t + this.R.protecao, entrouPor: null, tarefa: null,
       livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0, golpes: [],
+      recuando: null, trilha: [], ultimoDano: -99, entrouEm: -99, querRecuar: null, ultimaSab: null, ferido: null,
     });
     a.yaw = Math.atan2(-n.x, -n.z); // olhando para o centro do mapa
     a.vies = {}; // preferência aleatória por entrada (cada vida escolhe um caminho um pouco diferente)
@@ -201,6 +215,27 @@ export class Partida {
     return true;
   }
 
+  // Faz meia-volta: troca o trecho em andamento por um trecho reto até o nó de onde o agente veio (`a.no`)
+  // e calcula o caminho a partir dele. Sem isso, `ir` parte do nó à frente (`seg.para`) e o recuo começava avançando.
+  voltarAoNo(a) {
+    if (a.seg) {
+      const n = this.mapa.nos[a.no];
+      const s = a.seg, ay = a.y - (a.voa ? this.R.objetos.drone.altura : 0);
+      // herda tipo e velocidade do trecho original (no duto continua rastejando, na escada continua na escada)
+      const v0 = Math.hypot(s.bx - s.ax, s.by - s.ay, s.bz - s.az) / s.dur;
+      const v = v0 > 1e-6 ? v0 : this.dados.ritmo.andar * a.vel;
+      const d = Math.hypot(n.x - a.x, n.y - ay, n.z - a.z);
+      a.seg = { ax: a.x, ay, az: a.z, bx: n.x, by: n.y, bz: n.z, t: 0, dur: Math.max(0.05, d / v), tipo: s.tipo, para: a.no };
+    }
+    a.caminho = []; a.destino = null; a.pontoFinal = null; a.manobra = false;
+  }
+
+  voltar(a, destino) {
+    if (destino == null) return false;
+    this.voltarAoNo(a);
+    return this.ir(a, destino);
+  }
+
   parar(a) { a.caminho = []; a.destino = null; a.pontoFinal = null; a.manobra = false; }
 
   #comecarAbrir(a, porta) {
@@ -222,7 +257,7 @@ export class Partida {
 
   #mover(a, dt) {
     a.movendo = false;
-    if (a.acao || (a.parado && !a.manobra)) { this.#posicionar(a); return; }
+    if (a.acao || (a.parado && !a.manobra && !a.recuando)) { this.#posicionar(a); return; } // recuando: anda para trás atirando
     let resta = dt;
     const nos = this.mapa.nos;
     while (resta > 1e-6) {
@@ -281,8 +316,14 @@ export class Partida {
 
   #chegou(a) {
     const n = this.mapa.nos[a.no];
+    // trilha: por onde o atacante passou (o recuo volta por ela); durante o recuo não anota
+    if (a.time === 'atk' && !a.voa && !a.recuando && a.trilha && a.trilha[a.trilha.length - 1] !== a.no) {
+      a.trilha.push(a.no);
+      if (a.trilha.length > this.R.recuo.trilha) a.trilha.shift();
+    }
     if (n.entrada && a.time === 'atk' && !a.voa && !a.entrouPor) {
       a.entrouPor = n.entrada;
+      a.entrouEm = this.t;
       this.stats.entradas[n.entrada] = (this.stats.entradas[n.entrada] ?? 0) + 1;
     }
   }
@@ -506,7 +547,10 @@ export class Partida {
   dano(alvo, d, autor, causa, origem = autor) {
     if (!alvo.vivo) return;
     if (alvo.ent === 'agente' && this.t < alvo.protegidoAte) return;
+    const estAlvo = this.estadoDe(alvo); // antes de cancelar a ação abaixo (senão nunca aparece *>sabotando)
+    const hpAntes = alvo.hp;
     alvo.hp -= d;
+    alvo.ultimoDano = this.t;
     // só para o indicador de direção do jogador: a interface consome a lista a cada quadro
     if (alvo.humano && origem) alvo.golpes.push({ x: origem.x, y: origem.y, z: origem.z, fonte: origem.id, causa, t: this.t });
     if (alvo.ent === 'agente') {
@@ -514,7 +558,18 @@ export class Partida {
       // o atacado percebe de onde veio
       if (autor) { if (autor.ent === 'agente') this.#saber(alvo.time, autor); else this.pistas[alvo.time].push({ x: autor.x, y: autor.y, z: autor.z, t: this.t, motivo: causa }); }
       if (alvo.acao?.tipo === 'tablet') this.sairTablet(alvo, this.R.tabletSaida);
+      if (alvo.acao?.tipo === 'sabotar') alvo.ultimaSab = { spot: alvo.acao.spot, t: this.t }; // a regra "terminar a sabotagem" lembra
       if (alvo.acao?.tipo === 'sabotar' || alvo.acao?.tipo === 'reparar') alvo.acao = null;
+      // gatilho do recuo: cruzou o limite de vida neste golpe (evento único; os bots reagem em atualizarBots)
+      // (o ferido é contado também com recuo.ativo=false, para comparar a fração de salvos no A/B)
+      const lim = alvo.hpMax * this.R.recuo.vida;
+      if (alvo.time === 'atk' && hpAntes >= lim && alvo.hp < lim && alvo.hp > 0 && !alvo.ferido) {
+        alvo.ferido = { t: this.t };
+        this.stats.feridos++;
+      }
+      if (alvo.time === 'atk' && this.R.recuo.ativo && hpAntes >= lim && alvo.hp < lim && alvo.hp > 0 && !alvo.recuando) {
+        alvo.querRecuar = { t: this.t, de: origem ? { x: origem.x, y: origem.y, z: origem.z, agente: origem.ent === 'agente' } : null };
+      }
     }
     if (alvo.hp > 0) return;
     alvo.vivo = false;
@@ -526,10 +581,25 @@ export class Partida {
     alvo.mortesProprias++;
     alvo.reaparecerEm = this.t + this.R.reaparecer[alvo.time];
     this.mortes[alvo.time]++;
-    if (autor?.ent === 'agente') autor.abates++;
+    if (autor?.ent === 'agente') {
+      autor.abates++;
+      const k = `${this.estadoDe(autor)}>${estAlvo}`; // mecanismo: quem estava fazendo o quê
+      this.stats.duelos[k] = (this.stats.duelos[k] ?? 0) + 1;
+    }
     this.stats.causas[causa] = (this.stats.causas[causa] ?? 0) + 1;
     this.inimigos[alvo.time === 'atk' ? 'def' : 'atk'].delete(alvo.id);
     this.log(`${autor?.nome ?? causa} → ${alvo.nome} (${causa})`, alvo.time === 'atk' ? 'morteAtk' : 'morteDef');
+  }
+
+  // o que o agente estava fazendo (para a tabela de duelos: quem vence o quê)
+  estadoDe(a) {
+    if (a.ent !== 'agente') return 'objeto';
+    if (a.recuando) return 'recuando';
+    if (a.acao?.tipo === 'sabotar') return 'sabotando';
+    if (a.acao?.tipo === 'reparar') return 'reparando';
+    if (a.espera) return a.espera.tipo === 'corredor' ? 'espera-corredor' : 'espera';
+    if (a.time === 'atk' && this.t - a.entrouEm < 10) return 'entrando';
+    return 'andando';
   }
 
   // ------------------------------------------------------------------ cobertura

@@ -152,6 +152,10 @@ Interfaces dos minigames, ícones, minimapa e o efeito de imagem de câmera de s
 - **Mortes causadas por câmeras, torretas e drones contam no N?** Na versão atual, sim.
 - **Proteção ao reaparecer:** 2 s na versão atual.
 - **Regra de reparo:** 6 s e até 2 reparos por spot na versão atual (seção 16).
+- **O jogador atacante regenera mesmo atirando:** o núcleo não preenche `a.alvo` do humano, e a regeneração exige "sem alvo". Decidir se o humano deve usar "sem tiro nos últimos N s".
+- **Regeneração do atacante** (seção 18): 6 HP/s, só depois de 6 s sem dano e sem alvo, até 70%, e só para atacantes. Vale também para o jogador atacante. Pendência: o recuo + regeneração levam os atacantes a 62–65% de vitória (G5: 45–55%); recalibrar N (ou a taxa) ao fim das mecânicas.
+- **Fogo amigo** (granadas, ainda não feitas): desligado.
+- **Drone atingível na doca:** ainda a decidir junto com o ajuste de vida dos objetos.
 - **Agachar e rastejar:** necessários no duto e num jogo tático. Os braços atuais não têm animação de agachar.
 
 ## 11. Núcleo da partida e bots (primeira versão)
@@ -203,7 +207,7 @@ O núcleo não usa three.js e usa uma semente, então a mesma semente reproduz a
 
 **Próximos passos sugeridos:**
 - ~~cobertura e posições de espera para âncoras~~ (seção 12);
-- atacantes recuarem com pouca vida;
+- ~~atacantes recuarem com pouca vida~~ (seção 18);
 - agachar e ruído de passos;
 - ajustar a vida dos objetos;
 - mais de um mapa para comparar;
@@ -442,3 +446,47 @@ Escolhemos a última. Baixar só o N equilibrava, mas encurtava a rodada e fazia
 **Pose nova** (agachar, rastejar): entra em `POSTURAS` e o núcleo pede por `a.postura`. Rastejar também vai precisar deitar o tronco e de uma hitbox horizontal.
 
 **Hitbox do tiro do jogador** (sai da pose desenhada): cápsula de raio 0,26 nas pernas, outra de 0,31 no tronco e esfera de 0,18 na cabeça. Antes era uma cápsula única de raio 0,42 e 1,8 m, com "cabeça" sendo tudo acima de 1,45 m: **acertar ficou mais exigente**, sobretudo na cabeça. Quem está ajoelhado agora é um alvo mais baixo para o jogador. O combate entre bots não usa essa hitbox, então o equilíbrio medido pela simulação não muda.
+
+## 18. Atacantes recuam com pouca vida
+
+**Regras** (`REGRAS.recuo`, com `ativo` para ligar e desligar em testes A/B):
+
+| Chave | Valor | Significado |
+| --- | --- | --- |
+| `ativo` | true | liga recuo e regeneração |
+| `vida` | 0,4 | abaixo desta fração da vida máxima, o atacante em combate recua (o defensor continua com `cobertura.vidaFugir` 0,35) |
+| `maxDur` | 12 s | teto do recuo |
+| `trilha` | 10 | quantos nós o atacante lembra de ter pisado |
+| `passosAtras` | [2, 5] | recua até o primeiro nó, entre 2 e 5 passos atrás, que as ameaças não vejam |
+| `regen`, `regenAtraso`, `regenTaxa`, `regenAte` | true, 6 s, 6 HP/s, 70% | regeneração (só atacantes): depois de 6 s sem dano e sem alvo |
+| `terminarSabotagem` | 0,8 | sabotando com progresso ≥ 0,8: não recua |
+
+**Comportamento:** `#chegou` anota a trilha; o gatilho é um **evento** de `dano()` (ver abaixo) e `recuar` (bots.js) escolhe o nó, solta a ação e a posição de espera e vai até lá, **atirando enquanto anda** (`#mover` deixa andar com alvo se `a.recuando`). Sem trilha ou sem nó escondido, usa `buscarCobertura(..., 'esconder')`; sem isso, o plano C só aceita um nó da trilha **mais longe de todas as ameaças** do que a posição atual (senão fica e briga, sem recuar). Nunca recua para a superfície pela escada. O recuo acaba com a vida em 70%, com 12 s, ou sem inimigo conhecido há 4 s (conhecimento do time) e com aliado a menos de 12 m. A meia-volta herda o tipo e a velocidade do trecho (no duto continua rastejando). `a.recuando`, `a.trilha`, `a.ultimoDano`, `a.querRecuar` e `a.ferido` zeram em `#reaparecer`.
+
+**Infraestrutura de medição criada junto:**
+- `npm test` (`node --test`, em `tests/`): determinismo, travamentos, mapa, esperas de sala (`tests/esperas-salas.ref.json`, gerado por `scripts/gerar-ref-esperas.mjs` antes de mexer nas esperas) e o recuo;
+- `npm run simular -- N --regra=caminho=valor` (repetível) e `--json`;
+- **tabela de duelos** em `stats.duelos`: quem abateu quem, por estado (espera, entrando, sabotando, recuando, andando…).
+
+**Linha de base (antes do recuo):** 400 partidas, semente 1: atacantes 53% (mortes 12,5 × 14,7, duração 1:59, 196 ms por partida); semente 1001: 43% (13,5 × 14,8, 2:04). A diferença de 10 pontos entre as duas faixas é só amostra.
+
+**Gatilho e meia-volta (2ª versão, após revisão):** a primeira versão só recuava dentro de `taticaCombate`, depois de `proxCobertura` (~1,2 s) e exigindo `a.alvo`; e `p.ir()` calculava o caminho a partir do nó *à frente*, então 70% dos recuos começavam andando em direção ao inimigo. Agora: `dano()` marca `querRecuar` quando o atacante cruza o limite (evento único) e `atualizarBots` chama `recuar` na hora (ameaças = o que ele vê, ou a posição do autor do tiro); as reavaliações seguem o ritmo de `proxCobertura`. O núcleo ganhou `voltarAoNo`/`voltar`: trocam o trecho em andamento por um trecho reto até o nó de onde veio e calculam o caminho dali. A exceção de sabotagem (≥ 0,8) lembra a ação por `ultimaSab` (4 s), porque o 1º tiro já cancela a ação; na prática vira "fica parado no spot e briga" (com alvo a sabotagem não progride) e volta a sabotar quando o combate acaba. A tabela de duelos agora guarda o estado do alvo *antes* de `dano()` cancelar a ação (antes nunca aparecia `*>sabotando`).
+
+**Métrica do 1d (trocada após revisão):** a meta antiga, "50% dos recuos terminam com o atacante vivo", foi **abandonada**: o recuo se repete (14 por partida, o ferido sai por calmaria, volta e apanha de novo) e o episódio deixa de ser a unidade certa; sem regeneração a "sobrevivência" subia para 54% enquanto os atacantes morriam 7% mais. Agora: `stats.feridos` conta cada atacante que cruza `recuo.vida` (com `ativo` ligado ou desligado) e `stats.feridosSalvos` conta os que chegam a `regenAte` ou vivem 15 s depois. Critério: fração de salvos com recuo **maior** que sem, e queda de ≥ 5% nas mortes de atacante.
+
+**Medição A/B (`recuo.ativo` true × false), versão final:**
+
+| Amostra | Vitória atk (com × sem) | Mortes de atacante (com × sem) | Mortes de defensor (com × sem) | Feridos salvos (com × sem) |
+| --- | --- | --- | --- | --- |
+| 400, semente 1 | 60,0% × 52,5% | 11,90 × 12,50 (−4,8%) | 17,07 × 14,74 | 31,9% × 10,9% |
+| 400, semente 1001 | 65,3% × 43,3% | 11,72 × 13,46 (−12,9%) | 16,57 × 14,78 | 32,7% × 11,0% |
+| 2000, semente 5001 | 64,5% × 50,2% | 11,71 × 12,79 (−8,4%) | 16,92 × 14,63 | 32,6% × 10,8% |
+
+Cerca de 11 a 14 feridos por partida. Primeira versão (gatilho tardio, avançando), 2000 partidas: vitória 55,0% × 50,2%, mortes de atacante 12,39 × 12,79, sobrevivência por recuo 35%.
+
+**Leitura:**
+- Passa: a fração de feridos salvos triplica (≈ 11% → 32%) e as mortes de atacante caem 8,4% (2000 partidas; na faixa de 400, semente 1, 4,8%, no limite).
+- **Causa de ser o gatilho e a meia-volta** que importaram: a primeira versão salvava pouco porque decidia tarde (atraso mediano 0,7 s) e começava andando para o inimigo (70% dos casos). Mudar `vida` para 0,5 ou 0,3 não ajudou (46% e 41% de sobrevivência por recuo, 400 partidas).
+- **O ganho vem da regeneração, não da fuga.** Com `regen=false` (semente 1, 400): vitória dos atacantes 44,8%, mortes de atacante **13,42 contra 12,50** sem recuo (+7%) e a partida passa de ~120 s para 151 s. `regenTaxa` 3: 61%. `regenAte` e `regenAtraso` não tiveram efeito. Candidato para o Item 3: regeneração **só durante o recuo** (vitória dos atacantes 57,75% numa medição).
+- **Pendência formal (G5):** com o recuo os atacantes vencem **60–65%** (meta 45–55%): 60,0% e 65,3% nas faixas de 400 e 64,5% nas 2000. O N **não** foi recalibrado; fica para o Item 3. **Cada item seguinte deve informar a vitória dos atacantes nas duas faixas de sementes** (1 e 1001).
+- Custo: 262 ms por partida (100 partidas, execução isolada) contra 243 ms com o recuo desligado e ~196 ms na linha de base.

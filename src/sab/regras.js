@@ -42,6 +42,9 @@ export const REGRAS = {
     dificil: { reacao: [0.22, 0.45], giro: 300, assentar: 0.75, inicio: 0.55, precisao: 1 },
   },
   cobertura: { intervalo: 1.2, raio: 6.5, ganhoMin: 0.3, vidaFugir: 0.35 }, // busca de cobertura em combate
+  // Atacante ferido recua pela trilha por onde veio e se regenera (só atacantes; ver docs/TUTORIAL.md, cap. 12).
+  // ativo=false desliga tudo (A/B). vida: fração que dispara o recuo; regen*: HP/s depois de regenAtraso s sem dano, até regenAte.
+  recuo: { ativo: true, vida: 0.4, maxDur: 12, trilha: 10, passosAtras: [2, 5], regen: true, regenAtraso: 6, regenTaxa: 6, regenAte: 0.7, terminarSabotagem: 0.8 },
   espera: { troca: 40 },     // âncoras trocam de posição de espera a cada tanto
     memoria: 10,               // quanto tempo uma informação sobre o inimigo vale
 
