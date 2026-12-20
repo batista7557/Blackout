@@ -46,3 +46,12 @@ Resultado do teste Haiku (item 1, 400 partidas): seed 1 com/sem recuo: vitória 
 - Interior tech: Quaternius Modular Sci-Fi Megakit https://quaternius.com/packs/modularscifimegakit.html ; Sci-Fi Essentials Kit https://quaternius.com/packs/scifiessentialskit.html ; Kenney Space Station Kit https://kenney.nl/assets/space-station-kit
 - Câmera: https://chafmere.itch.io/low-poly-security-camera (licença não confirmada). Torreta/mina/laser/tablet/luminárias: nada confirmado — modelar com primitivas + luz emissiva.
 - Sons: Kenney Interface Sounds https://kenney.nl/assets/interface-sounds ; Platformer Sounds (yd) https://opengameart.org/content/platformer-sounds-terminal-interaction-door-shots-bang-and-footsteps ; Gunshot Sounds https://opengameart.org/content/gunshot-sounds ; Flash Bang https://opengameart.org/content/flash-bang-sound ; Freesound https://freesound.org ; Sonniss GDC bundle (licença em https://sonniss.com/gdc-bundle-license). Confirme licença de cada página antes de usar.
+
+## Extra: placar (Tab)
+Fora da ordem do plano (não altera os itens 5, 4, 3). **Dev concluído, aguardando revisão.**
+- Núcleo: `abates` só conta inimigo com autor (`partida.js`, `dano()`); `mortesProprias` já existia. Nada zera no respawn.
+- Novo `src/sab/placar.js` (`montarPlacar`, `htmlPlacar`); `main.js` (Tab segurar/soltar, blur, pointer lock) e CSS/div em `public/sabotagem.html`.
+- Testes `tests/placar.test.mjs` (6); `npm test` 38/38, `npm run mapa` OK. GUI NÃO testada em navegador. Simulador não alterado.
+- Decisão: Tab é por SEGURAR (padrão de FPS); o usuário escreveu "ao clicar Tab". Alternar é trocar poucas linhas em `main.js` (não implementado). Ressalvas da revisão aplicadas.
+- Docs: TUTORIAL cap. 14, DESIGN seção 20.
+- **Assistências implementadas, aguardando revisão:** `a.assistencias` + `a.danoDe` (partida.js, `dano()`/`#reaparecer`), `R.placar {janelaAssist: 8, minAssist: 25}`, coluna "Assist." no placar (ordem: abates, assist., mortes, id). Testes em `tests/placar.test.mjs` (+10); simulação inalterada (seed 1: 54,5%; seed 1001: 51,25%). GUI NÃO testada em navegador.

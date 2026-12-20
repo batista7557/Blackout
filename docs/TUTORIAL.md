@@ -641,6 +641,25 @@ A/B final (`passos.ativo` true × false):
 - O teste 2b media a distância até `p.agentes[3]` (um atacante morto, não o D4), e o 2d passava pelo motivo errado (a âncora virava pelo combate). Teste que passa não prova a causa: o 2d agora para no tick em que `ouvindo` nasce e exige `alvo` nulo e `stats.viradas === 1`.
 - A GUI não tem teste headless: só sintaxe (`node --check`) foi verificada. Ctrl+W/Ctrl+T o navegador não deixa bloquear fora de tela cheia (o `Input` pede Keyboard Lock ao entrar em tela cheia e faz `preventDefault` nos demais Ctrl+tecla); o `Input` já solta as teclas no `keyup`, no `blur` e ao perder o pointer lock.
 
+## Capítulo 14 — O placar (Tab): dados puros, desenho fino
+
+**O que queríamos:** segurar Tab e ver, como em Counter-Strike, quem abateu quem: duas tabelas (atacantes e defensores) com papel, abates, mortes e estado, mais tempo restante, spots sabotados e reparos.
+
+**Por que os contadores moram no núcleo.** O placar é só uma *vista*; quem sabe quem matou quem é `Partida.dano()`. Se a interface contasse eventos por conta própria, o simulador (`npm run simular`) e os testes headless não veriam o mesmo número. Então `a.abates` e `a.mortesProprias` (já existiam) são incrementados em `dano()`: abate só conta se o autor é um agente **inimigo**. Abate feito por objeto (torreta, drone), armadilha ou laser não pontua para ninguém. O filtro de time é só proteção defensiva: fogo amigo nunca chega a `dano()` (os bots só atiram em inimigos e `tiroHumano`/`#raioAlvos` filtram o time), então ele não muda número algum, e a morte conta sempre, pois quem cai por uma mina também morreu. Por isso, no placar, "abates de um time" pode ser menor que "mortes do outro" quando há armadilhas; nos testes sem armadilhas as duas somas batem. Os contadores são da partida inteira: `#reaparecer` não os toca (uma `Partida` é uma rodada só, não existe placar de rodadas).
+
+**Por que `montarPlacar(p, humanoId)` é um módulo à parte** (`src/sab/placar.js`). Ele recebe a partida e devolve um objeto simples (linhas ordenadas, totais, relógio). Sem DOM, roda no Node e vira teste: 5+5 linhas, ordem estável (abates ↓, mortes ↑, id), humano marcado, mesma entrada gera a mesma saída, e chamá-lo não altera a simulação. O HTML (`htmlPlacar`) é só formatação; o `main.js` guarda o mínimo: ouvir Tab e colocar o texto numa `<div>`.
+
+**Assistências (estilo Counter-Strike).** Um abate raramente é de um agente só: quem tirou metade da vida do alvo e deixou o colega acabar também ajudou. Regra: quando um agente morre, cada agente do time de quem deu o abate, **diferente do autor**, que causou dano ao morto nos últimos `R.placar.janelaAssist` s (8) com dano acumulado ≥ `R.placar.minAssist` (25, bem menos que uma vida de 90-110) ganha +1 `assistencias` (no máximo 1 por morte). Cada agente guarda `danoDe = {autorId: {dano, t}}`; `dano()` o atualiza (a janela é deslizante pelo último golpe: se passam mais de 8 s entre dois golpes do mesmo autor, a soma recomeça) e o consulta na morte. Dano de torreta, drone, câmera, mina e laser, e dano de quem é do mesmo time do morto, não entram; abate por objeto ou armadilha não pontua abate e, portanto, não gera assistência a ninguém. O registro é zerado ao morrer e em `#reaparecer`, para dano antigo não valer na vida seguinte; as assistências em si, como abates e mortes, só zeram em `Partida` nova. São só contadores: não mexem na simulação (400 partidas, seed 1: 54,5% de vitória atacante, igual a antes). Ordem do placar: abates ↓, assistências ↓, mortes ↑, id.
+
+**Decisões de interface:**
+- **Segurar, não alternar** (decisão registrada: o pedido dizia "ao clicar Tab"; escolhi segurar, padrão de FPS; alternar é trocar poucas linhas em `main.js`, se preferir): aparece no `keydown` do Tab e some no `keyup`, no `blur` e quando o mouse deixa de estar preso. Segurar libera a mão da arma só por um instante e nunca fica "esquecido" na tela. `preventDefault` evita o foco pular de elemento.
+- **O que mostra do inimigo:** só vivo/morto (o HUD já mostra quantos vivos). Vida e tempo para voltar aparecem só para o seu time; assistindo bots, tudo aparece. Mostrar a vida dos inimigos entregaria informação ao jogador.
+- **Custo:** o HTML só é gerado enquanto visível, na mesma cadência de 150 ms do HUD, e uma vez ao abrir.
+- **Fim da partida:** o placar continua funcionando (é o resumo final); o banner de vitória fica no HUD do alto e o placar repete o resultado. Com o menu de papéis aberto, o Tab é ignorado.
+
+> **Lição:** guarde o *fato* (quem matou quem) onde a regra acontece e faça a interface apenas consultá-lo. Assim o mesmo número serve ao jogo, ao simulador e aos testes, e a parte que não dá para testar sem navegador fica pequena.
+
+
 ## Checklist de arquitetura (até aqui)
 
 - [x] Regras escritas antes do código, ideias recusadas registradas.
@@ -656,5 +675,6 @@ A/B final (`passos.ativo` true × false):
 - [x] Testes headless (`npm test`), A/B por chave `ativo`, tabela de duelos (capítulo 12).
 - [x] Atacante recua e regenera (capítulo 12): reage por evento e volta pelo caminho; pendência: recalibrar N (atacantes em 60–65%).
 - [x] Passos são ruído, agachar e duto silencioso (capítulo 13): medir cada peça antes de calibrar; **o G5 segue pendência formal** (a queda de vitória vem do agachar lento dos bots, não dos passos).
+- [x] Placar (Tab) em módulo de dados puro, contadores no núcleo (capítulo 14).
 - [ ] Tablet do Operador.
 - [ ] Servidor de partida em rede.

@@ -5,7 +5,8 @@ export const REGRAS = {
   duracao: 300,              // tempo da rodada
   nMortes: 16,               // defensores vencem ao matar N atacantes (20 → 17 com a mira humana; 16 com a sabotagem rápida)
   reaparecer: { atk: 6, def: 4.5 },      // 75% do original (8 / 6), para o jogo ficar mais dinâmico
-  protecao: 2,               // invulnerável logo após reaparecer
+  placar: { janelaAssist: 8, minAssist: 25 }, // assistência: dano de agente do mesmo time do autor do abate, ≥ minAssist em até janelaAssist s antes da morte
+  protecao: 2,              // invulnerável logo após reaparecer
   velocidade: 1.25,          // ritmo dos bots em relação ao "andar" do mapa (trote tático)
 
   // tempo de cada minigame (1 atacante). Dois ou mais no mesmo spot: mais rápido.

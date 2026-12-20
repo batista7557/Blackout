@@ -38,6 +38,15 @@
     #hud .spot { background: #000b; padding: 3px 8px; border: 1px solid #ffffff33; font-size: 11px; min-width: 110px; }
     #hud .spot.sabotando { border-color: #ffa020; color: #ffc060; } #hud .spot.sabotado { border-color: #ff3030; color: #ff7060; background: #400c; }
     #hud .fim { margin-top: 14px; font-size: 26px; padding: 12px 24px; background: #000d; border: 2px solid; letter-spacing: 2px; }
+    #placarTab { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 20; width: min(760px, 94vw); background: #000d; border: 1px solid #ffffff33; padding: 10px 14px; pointer-events: none; font-size: 13px; }
+    #placarTab.oculto { display: none; }
+    #placarTab .pl-topo { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; color: #ccc; }
+    #placarTab .pl-fim { text-align: center; font-size: 18px; margin-bottom: 8px; letter-spacing: 1px; }
+    #placarTab .pl-fim.atk, #placarTab .pl.atk th { color: #ff9a70; } #placarTab .pl-fim.def, #placarTab .pl.def th { color: #80b0ff; }
+    #placarTab table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+    #placarTab th { text-align: left; border-bottom: 1px solid #ffffff33; padding: 2px 6px; }
+    #placarTab td { padding: 2px 6px; }
+    #placarTab tr.morto td { opacity: .45; } #placarTab tr.eu td { background: #ffffff1a; } #placarTab tr.tot td { border-top: 1px solid #ffffff33; color: #ccc; font-weight: bold; }
     #hud .fim.atk { color: #ff9a70; border-color: #ff6a3d; } #hud .fim.def { color: #80b0ff; border-color: #3d8bff; }
     #log { position: fixed; right: 10px; bottom: 10px; width: 400px; background: #000b; padding: 6px 10px; border: 1px solid #ffffff22; font-size: 12px; line-height: 1.5; pointer-events: none; }
     #log span { opacity: 0.6; } #log .alerta, #log .sabotado { color: #ffb040; } #log .reparo { color: #70e070; }
@@ -121,6 +130,7 @@
   </div>
   <div id="pausa" class="oculto"><b>PAUSADO</b><br>clique na tela para continuar<br><kbd>J</kbd> trocar de papel (nova partida) · <kbd>P</kbd> sair e assistir só bots</div>
   <div id="hud" class="oculto"></div>
+  <div id="placarTab" class="oculto"></div>
   <div id="log" class="oculto"></div>
   <div id="inicio">Clique na tela para controlar a câmera<br><small>Esc solta o mouse</small></div>
   <script type="module" src="./src/sab/main.js"></script>

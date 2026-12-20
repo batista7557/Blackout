@@ -85,7 +85,7 @@ export class Partida {
           hpMax: P.hp, hp: P.hp, arma: P.arma, vel: P.vel * this.R.velocidade, vivo: false, reaparecerEm: 0,
           x: 0, y: 0, z: 0, yaw: 0, no: null, seg: null, caminho: [], destino: null,
           acao: null, alvo: null, prontoEm: 0, proxTiro: 0, visiveis: [], parado: false, protegidoAte: 0,
-          movendo: false, abates: 0, mortesProprias: 0, entrouPor: null,
+          movendo: false, abates: 0, assistencias: 0, mortesProprias: 0, entrouPor: null,
         });
       });
     }
@@ -164,6 +164,7 @@ export class Partida {
       livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0, golpes: [],
       postura: 'em_pe', andado: 0, correndo: false, detectado: false, sabotou: false, ouvindo: null,
       recuando: null, trilha: [], ultimoDano: -99, entrouEm: -99, querRecuar: null, ultimaSab: null, ferido: null,
+      danoDe: {}, // assistências: autorId -> {dano, t}; zera a cada vida
     });
     a.yaw = Math.atan2(-n.x, -n.z); // olhando para o centro do mapa
     a.vies = {}; // preferência aleatória por entrada (cada vida escolhe um caminho um pouco diferente)
@@ -612,6 +613,11 @@ export class Partida {
     const hpAntes = alvo.hp;
     alvo.hp -= d;
     alvo.ultimoDano = this.t;
+    // assistências (placar): só dano de agente inimigo ao agente (objeto, armadilha e fogo amigo não contam)
+    if (alvo.ent === 'agente' && autor?.ent === 'agente' && autor.time !== alvo.time && autor !== alvo) {
+      const r = alvo.danoDe[autor.id];
+      if (r && this.t - r.t <= this.R.placar.janelaAssist) { r.dano += d; r.t = this.t; } else alvo.danoDe[autor.id] = { dano: d, t: this.t };
+    }
     // só para o indicador de direção do jogador: a interface consome a lista a cada quadro
     if (alvo.humano && origem) alvo.golpes.push({ x: origem.x, y: origem.y, z: origem.z, fonte: origem.id, causa, t: this.t });
     if (alvo.ent === 'agente') {
@@ -640,10 +646,17 @@ export class Partida {
       return;
     }
     alvo.mortesProprias++;
+    const danoDe = alvo.danoDe; alvo.danoDe = {}; // vida acabada: o registro não vale mais
     alvo.reaparecerEm = this.t + this.R.reaparecer[alvo.time];
     this.mortes[alvo.time]++;
     if (autor?.ent === 'agente') {
-      autor.abates++;
+      if (autor.time !== alvo.time) {
+        for (const [id, r] of Object.entries(danoDe)) { // assistências: 1 por agente, nunca o autor do abate
+          const x = this.agentes.find((y) => y.id === +id);
+          if (x && x !== autor && x.time === autor.time && this.t - r.t <= this.R.placar.janelaAssist && r.dano >= this.R.placar.minAssist) x.assistencias++;
+        }
+      }
+      if (autor.time !== alvo.time) autor.abates++; // placar (Tab): só inimigo conta (proteção defensiva: fogo amigo nem chega aqui); objeto (torreta/drone), armadilha e dano sem autor não pontuam
       const k = `${this.estadoDe(autor)}>${estAlvo}`; // mecanismo: quem estava fazendo o quê
       this.stats.duelos[k] = (this.stats.duelos[k] ?? 0) + 1;
     }

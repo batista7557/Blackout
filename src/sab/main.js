@@ -1,6 +1,7 @@
 // Visualizador do mapa em bloco do modo sabotagem.
 // Câmera livre (voar) ou andar com o mesmo controle do jogo; sobreposições de navegação, rótulos e raio-x.
 import * as THREE from 'three';
+import { montarPlacar, htmlPlacar } from './placar.js';
 import { MAPA } from './mapa-dados.js';
 import { construirMapa } from './mapa.js';
 import { Greybox } from './greybox.js';
@@ -162,7 +163,7 @@ function montarMenu() {
 
 function abrirMenu(v = true) {
   $('menuJogo').classList.toggle('oculto', !v);
-  if (v) { $('pausa').classList.add('oculto'); $('inicio').classList.add('oculto'); }
+  if (v) { mostrarPlacar(false); $('pausa').classList.add('oculto'); $('inicio').classList.add('oculto'); }
 }
 
 async function jogarComo(papel, { travar = true, seed } = {}) {
@@ -361,10 +362,34 @@ function atualizarInfo() {
   if (agora - ultimoInfo < 150) return;
   ultimoInfo = agora;
   if (jogo.p) atualizarHud();
+  atualizarPlacar();
   const p = estado.modo === 'andar' ? player.position : camera.position;
   const area = mapa.areaEm(p.x, p.z, p.y);
   $('local').textContent = `${area ? area.nome : 'rocha'} · x ${p.x.toFixed(1)}  y ${p.y.toFixed(1)}  z ${p.z.toFixed(1)}`;
 }
+
+// Placar (Tab): segurar mostra, soltar esconde. O HTML só é gerado enquanto visível (atualizarInfo roda a cada 150 ms).
+const placarEl = $('placarTab');
+let placarVisivel = false;
+function atualizarPlacar() {
+  if (!placarVisivel || !jogo.p) return;
+  placarEl.innerHTML = htmlPlacar(montarPlacar(jogo.p, jogo.humano ? humano.a.id : null));
+}
+function mostrarPlacar(v) {
+  v = v && !!jogo.p && $('menuJogo').classList.contains('oculto');
+  if (v === placarVisivel) return;
+  placarVisivel = v;
+  placarEl.classList.toggle('oculto', !v);
+  if (v) atualizarPlacar();
+}
+addEventListener('keydown', (e) => {
+  if (e.code !== 'Tab') return;
+  e.preventDefault(); // o navegador não deve mover o foco
+  mostrarPlacar(true);
+});
+addEventListener('keyup', (e) => { if (e.code === 'Tab') { e.preventDefault(); mostrarPlacar(false); } });
+addEventListener('blur', () => mostrarPlacar(false));
+document.addEventListener('pointerlockchange', () => { if (jogo.humano && !document.pointerLockElement) mostrarPlacar(false); });
 
 const NOME_TIPO = { alerta: 'alerta', sabotado: 'sabotado', reparo: 'reparo', morteAtk: 'morteAtk', morteDef: 'morteDef', fim: 'fim' };
 function atualizarHud() {
