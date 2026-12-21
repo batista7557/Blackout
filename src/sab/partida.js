@@ -38,7 +38,7 @@ export class Partida {
     this.ruidos = [];             // { x, y, z, raio, time, t }
     this.inimigos = { atk: new Map(), def: new Map() }; // o que cada time sabe: id -> { x, y, z, t }
     this.pistas = { atk: [], def: [] };                 // posições suspeitas: { x, y, z, t, motivo }
-    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0, recuos: 0, recuosSobreviveu: 0, feridos: 0, feridosSalvos: 0, duelos: {}, detectado: {}, detCausa: {}, detSoma: {}, passosOuvidos: 0, viradas: 0 };
+    this.stats = { entradas: {}, causas: {}, sabotagens: 0, reparos: 0, coberturas: 0, recuos: 0, recuosSobreviveu: 0, feridos: 0, feridosSalvos: 0, duelos: {}, detectado: {}, detCausa: {}, detSoma: {}, passosOuvidos: 0, viradas: 0, emboscadas: 0, emboscadasPor: {} };
     this.cacheExp = new Map();
 
     // portas trancadas (entradas da base)
@@ -89,7 +89,7 @@ export class Partida {
         });
       });
     }
-    this.esperas = calcularEsperas(mapa, dados);
+    this.esperas = calcularEsperas(mapa, dados, this.R.espera);
     for (const a of this.agentes) this.#reaparecer(a);
     iniciarBots(this);
     this.log('Rodada começou', 'info');
@@ -163,7 +163,7 @@ export class Partida {
       x: n.x, y: n.y, z: n.z, parado: false, protegidoAte: this.t + this.R.protecao, entrouPor: null, tarefa: null,
       livre: false, pontoFinal: null, manobra: false, olhar: null, espera: null, proxCobertura: 0, golpes: [],
       postura: 'em_pe', andado: 0, correndo: false, detectado: false, sabotou: false, ouvindo: null,
-      recuando: null, trilha: [], ultimoDano: -99, entrouEm: -99, querRecuar: null, ultimaSab: null, ferido: null,
+      recuando: null, emboscada: null, trilha: [], ultimoDano: -99, entrouEm: -99, querRecuar: null, ultimaSab: null, ferido: null,
       danoDe: {}, // assistências: autorId -> {dano, t}; zera a cada vida
     });
     a.yaw = Math.atan2(-n.x, -n.z); // olhando para o centro do mapa
@@ -922,61 +922,99 @@ function portaBarra(c, ax, ay, az, bx, by, bz) {
   return t1 - t0 > 1e-6; // só encostar na face não conta
 }
 
-// Posições de espera em cada sala: pontos encostados (parede ou móvel), fora da frente das portas, de onde
-// se vigia o máximo possível (portas da sala e o spot) dentro de um leque de ~100°.
-// { [areaId]: [{ x, y, z, no, olhar, vigia: [ids], spot }] }
-function calcularEsperas(mapa, dados) {
+// Posições de espera. Salas (como sempre) e, com R.espera.corredores, também corredores compridos (cap. 15).
+// Pontos encostados (parede ou móvel), fora da frente das portas, de onde se vigia o máximo possível dentro de
+// um leque de ~100°. { [areaId]: [{ tipo: 'sala'|'corredor', x, y, z, no, olhar, vigia: [ids], spot, nota }] }
+// O resultado só depende do mapa e destes parâmetros: fica em cache (as esperas são só lidas, nunca mudadas).
+const cacheEsperas = new WeakMap();
+const LEQUE = (100 * Math.PI) / 180;
+function calcularEsperas(mapa, dados, E = REGRAS.espera) {
+  const chave = JSON.stringify([E.corredores, E.corredorMin, E.porCorredor, E.porAnel, E.folgaPortaSala, E.folgaPortaCorredor, E.separacao, E.dIdeal]);
+  let porChave = cacheEsperas.get(mapa);
+  if (!porChave) cacheEsperas.set(mapa, (porChave = new Map()));
+  if (porChave.has(chave)) return porChave.get(chave);
   const res = {};
   const nos = mapa.nos;
-  const LEQUE = (100 * Math.PI) / 180;
   const caixas = caixasDasPortas(dados);
+  const ehCorredor = new Map(dados.areas.map((a) => [a.id, a.tipo === 'corredor']));
   for (const area of dados.areas) {
-    if (area.tipo !== 'sala' || typeof area.piso !== 'number') continue;
-    const y = area.piso;
+    if (typeof area.piso !== 'number') continue;
     const portas = nos.filter((n) => n.tipo === 'portal' && n.areas.includes(area.id));
-    const spot = nos.find((n) => n.tipo === 'spot' && n.areas.includes(area.id));
-    const alvos = [...portas, ...(spot ? [spot] : [])];
-    const doArea = nos.filter((n) => n.areas.includes(area.id) && Math.abs(n.y - y) < 0.3);
-    const cands = [];
-    for (let x = area.x0 + 0.75; x < area.x1 - 0.5; x += 0.75) {
-      for (let z = area.z0 + 0.75; z < area.z1 - 0.5; z += 0.75) {
-        if (!mapa.andavel(x, y, z, 0.45)) continue;
-        // na frente de uma porta (quem entra dá de cara): descarta
-        if (portas.some((pt) => Math.hypot(pt.x - x, pt.z - z) < 3)) continue;
-        let encosto = 0;
-        for (let k = 0; k < 8; k++) { const t = (k / 8) * Math.PI * 2; if (!mapa.aberto(x + Math.cos(t) * 0.9, y + 1, z + Math.sin(t) * 0.9)) encosto++; }
-        // o que se vê daqui, e em que direção
-        const vistos = alvos.filter((n) => mapa.visao(x, y + OLHO, z, n.x, n.y + PEITO, n.z)
-          && !caixas.some((c) => portaBarra(c, x, y + OLHO, z, n.x, n.y + PEITO, n.z))) // começo de rodada: tudo fechado
-          .map((n) => ({ n, ang: Math.atan2(-(n.x - x), -(n.z - z)), d: Math.hypot(n.x - x, n.z - z) }));
-        if (!vistos.length) continue;
-        // melhor leque de 100° (centrado em cada alvo visto, conta quantos cabem)
-        let melhor = null;
-        for (const c of vistos) {
-          for (const desloc of [-LEQUE / 2 + 0.05, 0, LEQUE / 2 - 0.05]) {
-            const centro = c.ang + desloc;
-            const dentro = vistos.filter((v) => Math.abs(Math.atan2(Math.sin(v.ang - centro), Math.cos(v.ang - centro))) <= LEQUE / 2);
-            if (!melhor || dentro.length > melhor.dentro.length) melhor = { centro, dentro };
-          }
+    let lista;
+    if (area.tipo === 'sala') {
+      const spot = nos.find((n) => n.tipo === 'spot' && n.areas.includes(area.id));
+      lista = esperasDaArea(mapa, area, caixas, {
+        tipo: 'sala', portas, alvos: [...portas, ...(spot ? [spot] : [])], spot, folga: () => E.folgaPortaSala, dIdeal: 7, max: 6, sep: 2.5,
+      });
+    } else if (area.tipo === 'corredor' && E.corredores && Math.max(area.x1 - area.x0, area.z1 - area.z0) >= E.corredorMin) {
+      // alvos de visão: portais da área e das áreas de corredor vizinhas (1 salto)
+      const alvos = [...portas];
+      for (const pt of portas) {
+        for (const viz of pt.areas) {
+          if (viz === area.id || !ehCorredor.get(viz)) continue;
+          for (const n of nos) if (n.tipo === 'portal' && n.areas.includes(viz) && !alvos.includes(n)) alvos.push(n);
         }
-        const temSpot = melhor.dentro.some((v) => v.n === spot);
-        const nPortas = melhor.dentro.length - (temSpot ? 1 : 0);
-        const dMedia = melhor.dentro.reduce((t, v) => t + v.d, 0) / melhor.dentro.length;
-        const nota = nPortas * 6 + (temSpot ? 4 : 0) + Math.min(encosto, 4) * 0.8 - Math.abs(dMedia - 7) * 0.3;
-        cands.push({ x, y, z, nota, olhar: melhor.centro, vigia: melhor.dentro.map((v) => v.n.id), spot: temSpot });
       }
-    }
-    cands.sort((u, v) => v.nota - u.nota);
-    const escolhidas = [];
-    for (const c of cands) {
-      if (escolhidas.length >= 6) break;
-      if (escolhidas.some((e) => Math.hypot(e.x - c.x, e.z - c.z) < 2.5)) continue;
-      const ancora = doArea.sort((u, v) => Math.hypot(u.x - c.x, u.z - c.z) - Math.hypot(v.x - c.x, v.z - c.z))
-        .find((n) => mapa.linhaLivre(c.x, c.z, n.x, n.z, y));
-      if (!ancora) continue;
-      escolhidas.push({ ...c, no: ancora.id });
-    }
-    if (escolhidas.length) res[area.id] = escolhidas;
+      alvos.sort((u, v) => u.id - v.id);
+      lista = esperasDaArea(mapa, area, caixas, {
+        tipo: 'corredor', portas, alvos, spot: null,
+        folga: (pt) => (pt.areas.every((id) => ehCorredor.get(id)) ? E.folgaPortaCorredor : E.folgaPortaSala),
+        dIdeal: E.dIdeal, max: area.id.startsWith('anel') ? E.porAnel : E.porCorredor, sep: E.separacao,
+      });
+    } else continue;
+    if (lista.length) res[area.id] = lista;
   }
+  for (const l of Object.values(res)) { for (const e of l) { Object.freeze(e.vigia); Object.freeze(e); } Object.freeze(l); }
+  Object.freeze(res);
+  porChave.set(chave, res);
   return res;
+}
+
+// Candidatas de uma área (grade de 0,75 m), notas e escolha das melhores. `P`: tipo, portas (da área), alvos (o que se quer
+// ver), spot, folga(portal) (distância mínima de cada portal), dIdeal, max (quantas) e sep (separação mínima entre escolhidas).
+function esperasDaArea(mapa, area, caixas, P) {
+  const nos = mapa.nos;
+  const y = area.piso;
+  const { portas, alvos, spot } = P;
+  const doArea = nos.filter((n) => n.areas.includes(area.id) && Math.abs(n.y - y) < 0.3);
+  const cands = [];
+  for (let x = area.x0 + 0.75; x < area.x1 - 0.5; x += 0.75) {
+    for (let z = area.z0 + 0.75; z < area.z1 - 0.5; z += 0.75) {
+      if (!mapa.andavel(x, y, z, 0.45)) continue;
+      // na frente de uma porta (quem entra dá de cara): descarta
+      if (portas.some((pt) => Math.hypot(pt.x - x, pt.z - z) < P.folga(pt))) continue;
+      let encosto = 0;
+      for (let k = 0; k < 8; k++) { const t = (k / 8) * Math.PI * 2; if (!mapa.aberto(x + Math.cos(t) * 0.9, y + 1, z + Math.sin(t) * 0.9)) encosto++; }
+      // o que se vê daqui, e em que direção
+      const vistos = alvos.filter((n) => mapa.visao(x, y + OLHO, z, n.x, n.y + PEITO, n.z)
+        && !caixas.some((c) => portaBarra(c, x, y + OLHO, z, n.x, n.y + PEITO, n.z))) // começo de rodada: tudo fechado
+        .map((n) => ({ n, ang: Math.atan2(-(n.x - x), -(n.z - z)), d: Math.hypot(n.x - x, n.z - z) }));
+      if (!vistos.length) continue;
+      // melhor leque de 100° (centrado em cada alvo visto, conta quantos cabem)
+      let melhor = null;
+      for (const c of vistos) {
+        for (const desloc of [-LEQUE / 2 + 0.05, 0, LEQUE / 2 - 0.05]) {
+          const centro = c.ang + desloc;
+          const dentro = vistos.filter((v) => Math.abs(Math.atan2(Math.sin(v.ang - centro), Math.cos(v.ang - centro))) <= LEQUE / 2);
+          if (!melhor || dentro.length > melhor.dentro.length) melhor = { centro, dentro };
+        }
+      }
+      const temSpot = !!spot && melhor.dentro.some((v) => v.n === spot);
+      const nPortas = melhor.dentro.length - (temSpot ? 1 : 0);
+      const dMedia = melhor.dentro.reduce((t, v) => t + v.d, 0) / melhor.dentro.length;
+      const nota = nPortas * 6 + (temSpot ? 4 : 0) + Math.min(encosto, 4) * 0.8 - Math.abs(dMedia - P.dIdeal) * 0.3;
+      cands.push({ tipo: P.tipo, x, y, z, nota, olhar: melhor.centro, vigia: melhor.dentro.map((v) => v.n.id), spot: temSpot });
+    }
+  }
+  cands.sort((u, v) => v.nota - u.nota);
+  const escolhidas = [];
+  for (const c of cands) {
+    if (escolhidas.length >= P.max) break;
+    if (escolhidas.some((e) => Math.hypot(e.x - c.x, e.z - c.z) < P.sep)) continue;
+    const ancora = doArea.sort((u, v) => Math.hypot(u.x - c.x, u.z - c.z) - Math.hypot(v.x - c.x, v.z - c.z))
+      .find((n) => mapa.linhaLivre(c.x, c.z, n.x, n.z, y));
+    if (!ancora) continue;
+    escolhidas.push({ ...c, no: ancora.id });
+  }
+  return escolhidas;
 }

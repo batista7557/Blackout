@@ -40,7 +40,7 @@ for (let i = 0; i < N; i++) {
   res.push({
     seed: p.seed, ...p.fim, mortes: { ...p.mortes }, sabotados: p.spots.filter((s) => s.estado === 'sabotado').length,
     sabotagens: p.stats.sabotagens, reparos: p.stats.reparos, coberturas: p.stats.coberturas, entradas: p.stats.entradas, causas: p.stats.causas,
-    recuos: p.stats.recuos, recuosSobreviveu: p.stats.recuosSobreviveu, feridos: p.stats.feridos, feridosSalvos: p.stats.feridosSalvos, duelos: p.stats.duelos, detectado: p.stats.detectado, detCausa: p.stats.detCausa, detSoma: p.stats.detSoma, passosOuvidos: p.stats.passosOuvidos, viradas: p.stats.viradas,
+    recuos: p.stats.recuos, recuosSobreviveu: p.stats.recuosSobreviveu, feridos: p.stats.feridos, feridosSalvos: p.stats.feridosSalvos, duelos: p.stats.duelos, detectado: p.stats.detectado, detCausa: p.stats.detCausa, detSoma: p.stats.detSoma, passosOuvidos: p.stats.passosOuvidos, viradas: p.stats.viradas, emboscadas: p.stats.emboscadas, emboscadasPor: p.stats.emboscadasPor,
     objetos: p.objetos.filter((o) => !o.vivo).map((o) => o.tipo), minas: p.armadilhas.filter((a) => !a.ativa).length,
   });
 }
@@ -58,7 +58,7 @@ if (json) {
     sabotados: media((r) => r.sabotados), sabotagens: media((r) => r.sabotagens), reparos: media((r) => r.reparos),
     recuos: media((r) => r.recuos), recuosSobreviveu: media((r) => r.recuosSobreviveu),
     feridos: media((r) => r.feridos), feridosSalvos: media((r) => r.feridosSalvos),
-    passosOuvidos: media((r) => r.passosOuvidos), viradas: media((r) => r.viradas),
+    passosOuvidos: media((r) => r.passosOuvidos), viradas: media((r) => r.viradas), emboscadas: media((r) => r.emboscadas), emboscadasPor: Object.fromEntries(somaMapas(res.map((r) => r.emboscadasPor))),
     entradas: Object.fromEntries(somaMapas(res.map((r) => r.entradas))), detectado: Object.fromEntries(somaMapas(res.map((r) => r.detectado))), detCausa: somaAninhado(res.map((r) => r.detCausa)), detSoma: somaAninhado(res.map((r) => r.detSoma)), duelos,
   }, null, 1));
   process.exit(0);
@@ -82,6 +82,7 @@ const ent = Object.fromEntries(somaMapas(res.map((r) => r.entradas))), det = Obj
 console.log(`Detectados antes do spot, por entrada: ${Object.keys(ent).map((k) => `${k} ${det[k] ?? 0}/${ent[k]} (${Math.round(((det[k] ?? 0) / ent[k]) * 100)}%)`).join(', ')}`);
 const dc = somaAninhado(res.map((r) => r.detCausa)), ds = somaAninhado(res.map((r) => r.detSoma));
 for (const k of Object.keys(ent)) { const n = det[k] ?? 0; console.log(`  1ª detecção ${k}: ${Object.entries(dc[k] ?? {}).map(([c, v]) => `${c} ${v}`).join(', ')} · a ${((ds[k]?.dist ?? 0) / (n || 1)).toFixed(1)} m do spot, ${((ds[k]?.seg ?? 0) / (n || 1)).toFixed(0)} s após entrar`); }
+console.log(`Emboscadas (patrulha segura espera de corredor) por partida: ${media((r) => r.emboscadas).toFixed(2)} (por motivo, total: ${linha(somaMapas(res.map((r) => r.emboscadasPor)))})`);
 console.log(`Passos ouvidos (pistas) por partida: ${media((r) => r.passosOuvidos).toFixed(1)} · âncora virou o olhar ${media((r) => r.viradas).toFixed(1)}x`);
 // duelos: quem abateu quem, por estado (abatedor>abatido). Mostra o que cada situação rende.
 const duelos = somaMapas(res.map((r) => r.duelos));

@@ -55,13 +55,13 @@ function comandantes(p) {
   for (const pista of p.pistas.def) {
     if (pista.motivo !== 'sabotagem' || pista.respondida) continue;
     pista.respondida = true;
-    for (const a of maisPerto(livres(), pista, 2)) a.tarefa = { tipo: 'responder', spot: pista.spot, ate: p.t + 20 };
+    for (const a of maisPerto(livres(), pista, 2)) { a.tarefa = { tipo: 'responder', spot: pista.spot, ate: p.t + 20 }; largarEmboscada(a); }
   }
   for (const s of p.spots) {
     if (s.estado !== 'sabotado' || s.reparos >= p.R.reparosPorSpot) continue;
     if (def.some((a) => a.tarefa?.tipo === 'reparar' && a.tarefa.spot === s.id)) continue;
     const [a] = maisPerto(livres(), s, 1);
-    if (a) a.tarefa = { tipo: 'reparar', spot: s.id };
+    if (a) { a.tarefa = { tipo: 'reparar', spot: s.id }; largarEmboscada(a); }
   }
 }
 
@@ -224,6 +224,62 @@ function segurar(p, a, lista) {
 
 function soltar(a) { a.espera = null; a.olhar = null; }
 
+// Tarefa nova (responder/reparar) cancela a emboscada e solta a espera de corredor (responder só usa esperas de sala).
+function largarEmboscada(a) {
+  a.emboscada = null;
+  if (a.espera?.tipo === 'corredor') soltar(a);
+}
+
+// Chaves de `p.esperas` por tipo, em ordem fixa (a das áreas do mapa): nada de iterar objeto em ordem sorteada.
+function chavesDeEspera(p, tipo) {
+  p.chavesEspera ??= { sala: [], corredor: [] };
+  if (!p.chavesEspera.feito) {
+    for (const k of Object.keys(p.esperas)) p.chavesEspera[p.esperas[k][0].tipo === 'corredor' ? 'corredor' : 'sala'].push(k);
+    p.chavesEspera.feito = true;
+  }
+  return p.chavesEspera[tipo];
+}
+
+// Emboscada (item 5): patrulha livre que sabe de uma porta sendo forçada ou de passos no anel vai a uma espera de corredor
+// que vigia um portal perto da pista e fica lá `emboscada` s. Devolve true enquanto estiver emboscando (a patrulha não caça).
+const PISTAS_PORTA = ['porta sendo hackeada', 'cadeado sendo arrombado'];
+function emboscada(p, a) {
+  const E = p.R.espera;
+  if (!E.corredores || !E.emboscadaAtiva) return false;
+  // gatilho: porta/cadeado; passos só com emboscadaPassos (A/B: o time já conhece o inimigo e a patrulha o caçaria de qualquer jeito)
+  const gatilhos = E.emboscadaPassos ? [...PISTAS_PORTA, 'passos'] : PISTAS_PORTA;
+  if (a.emboscada) {
+    if (p.t < a.emboscada.ate && a.espera === a.emboscada.espera) { segurar(p, a, [a.espera]); return true; }
+    a.emboscada = null;
+    return false;
+  }
+  let pista = null;
+  for (const v of p.pistas.def) {
+    // sem teste de área: a pista de porta nasce na rampa (atacante ainda do lado de fora); decidem as distâncias abaixo
+    if (!gatilhos.includes(v.motivo) || p.t - v.t > E.emboscadaIdade || v.y > -1) continue;
+    if (!pista || v.t > pista.t) pista = v;
+  }
+  if (!pista) return false;
+  let melhor = null, md = Infinity;
+  for (const k of chavesDeEspera(p, 'corredor')) {
+    for (const e of p.esperas[k]) {
+      const d = Math.hypot(e.x - pista.x, e.z - pista.z);
+      if (d >= E.emboscadaDist || d >= md || Math.abs(e.y - pista.y) > 1.5) continue;
+      if (!e.vigia.some((id) => { const n = p.mapa.nos[id]; return Math.hypot(n.x - pista.x, n.z - pista.z) < E.emboscadaPortal; })) continue;
+      if (p.agentes.some((o) => o !== a && o.vivo && o.time === a.time && o.espera === e)) continue;
+      md = d; melhor = e;
+    }
+  }
+  if (!melhor) return false;
+  soltar(a);
+  a.espera = melhor; // segurar() mantém a espera se ela estiver na lista
+  a.emboscada = { espera: melhor, ate: p.t + E.emboscada };
+  p.stats.emboscadas++;
+  p.stats.emboscadasPor[pista.motivo] = (p.stats.emboscadasPor[pista.motivo] ?? 0) + 1;
+  segurar(p, a, [melhor]);
+  return true;
+}
+
 // ------------------------------------------------------------------ atacantes
 function atacante(p, a) {
   if (a.recuando) {
@@ -266,6 +322,7 @@ function defensor(p, a) {
     else if (segurar(p, a, p.esperas[s.area])) return;
     else { p.ir(a, s.no); return; }
   }
+  if (a.papel === 'patrulha' && !a.tarefa && emboscada(p, a)) return;
   // caçar: patrulha vai atrás de qualquer pista; âncora só de inimigo visto bem perto (prefere segurar o ângulo)
   const alvo = a.papel === 'patrulha' ? interesse(p, a, Infinity, true) : interesse(p, a, 10, false);
   if (alvo) { soltar(a); p.ir(a, p.nav.maisProximo(alvo.x, alvo.y, alvo.z, (n) => n.y < -1)); return; }
@@ -281,9 +338,11 @@ function defensor(p, a) {
   const ocioso = !a.caminho.length && !a.seg && !a.pontoFinal;
   if (!ocioso && !a.espera) return;
   soltar(a);
-  const salas = Object.keys(p.esperas);
-  if (p.rand() < 0.45 && salas.length) {
-    const lista = p.esperas[salas[Math.floor(p.rand() * salas.length)]];
+  if (p.rand() < 0.45 && chavesDeEspera(p, 'sala').length) {
+    // com esperas de corredor ligadas, `chanceCorredor` das paradas são num corredor/anel (um sorteio a mais só nesse caso)
+    const E = p.R.espera;
+    const chaves = chavesDeEspera(p, E.corredores && chavesDeEspera(p, 'corredor').length && p.rand() < E.chanceCorredor ? 'corredor' : 'sala');
+    const lista = p.esperas[chaves[Math.floor(p.rand() * chaves.length)]];
     if (segurar(p, a, lista)) { a.esperaAte = p.t + 10 + p.rand() * 8; return; }
   }
   const base = p.nav.nosBase;

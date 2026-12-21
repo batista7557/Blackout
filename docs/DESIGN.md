@@ -530,3 +530,27 @@ Segurar **Tab** mostra o placar; soltar (ou perder o foco/o mouse preso) o escon
 - **Visibilidade:** jogando, vida e tempo para voltar só do seu time; o inimigo mostra vivo/morto. Assistindo, tudo.
 - **GUI:** `#placarTab` em `public/sabotagem.html`; `main.js` ouve keydown/keyup de Tab (com `preventDefault`), blur e `pointerlockchange`, e só gera o HTML enquanto visível (a cada 150 ms). Não testada em navegador. O Pátio 7 não foi alterado.
 - **Testes:** `tests/placar.test.mjs`.
+
+## 21. Esperas em corredores e anel (item 5)
+
+**Regras** (`REGRAS.espera`; `corredores=false` desliga tudo para o A/B):
+
+| Chave | Valor | Significado |
+| --- | --- | --- |
+| `corredores` | true | liga esperas em corredores, uso pela patrulha e emboscada |
+| `corredorMin` | 10 m | só corredores com comprimento >= isto (espN/W/E e os quatro lados do anel) |
+| `porCorredor` / `porAnel` | 2 / 3 | máximo de esperas por área |
+| `folgaPortaSala` / `folgaPortaCorredor` | 3 m / 1 m | distância mínima de portais que levam a sala/porta, e de portais corredor-corredor |
+| `separacao`, `dIdeal` | 4 m, 9 m | separação entre esperas da mesma área; distância média ideal aos portais vigiados (sala: 2,5 m e 7 m, como antes) |
+| `chanceCorredor` | 0,4 | patrulha que vai parar sorteia corredor/anel com esta chance, senão sala |
+| `emboscadaAtiva`, `emboscada` | true, 12 s | patrulha livre com pista de porta hackeada/cadeado (nasce na rampa de fora) segura uma espera de corredor |
+| `emboscadaPassos` | false | religa o gatilho 'passos' (A/B): retirado porque o time já conhecia o inimigo em 92,5% dos casos |
+| `emboscadaDist`, `emboscadaPortal`, `emboscadaIdade` | 15 m, 8 m, 4 s | espera a < 15 m da pista, cuja `vigia` tem portal a < 8 m dela; pista de até 4 s |
+
+**Núcleo:** `calcularEsperas(mapa, dados, R.espera)` com cache em `WeakMap` por mapa (+ parâmetros) e `esperasDaArea(...)` com o miolo; cada espera tem `tipo:'sala'|'corredor'`. Alvos de visão dos corredores: portais da área e das áreas de corredor vizinhas (1 salto). Esperas de sala idênticas às de antes (teste 5a, `tests/esperas-salas.ref.json`). Total: 18 esperas de corredor (2 em espN/W/E, 3 em cada lado do anel). `a.emboscada` zerado em `#reaparecer`; `stats.emboscadas` e `stats.emboscadasPor[motivo]`.
+
+**Bots:** `emboscada(p,a)` e `chavesDeEspera(p,tipo)` (ordem fixa) em `bots.js`. Âncora, `responder` e o vigia atacante só usam esperas de sala (`responder`/`reparar` cancelam a emboscada e soltam a espera de corredor). Sem teste de área da pista: decidem só as distâncias. Cache de esperas congelado (`Object.freeze`). O sorteio extra de tipo só ocorre com `corredores` ligado (desligado repete a sequência anterior).
+
+**Medição** (vitória dos atacantes, sem × com; gatilho só de porta/cadeado): 400 sem. 1: 54,5% × 51,25%; 400 sem. 1001: 51,25% × 56,25%; 2000 sem. 5001: 52,35% × 54,15%. Mortes atk 12,8 × 12,5–12,6; def 18,4 × 18,2–18,6; duração ~145 s × ~143–146 s; ~2,1 emboscadas/partida (cadeado 332 + hack 517 em 400 partidas, sem. 1); duelos `espera-corredor>recuando` 0,17–0,20/partida. A 1ª versão media 5,9 emboscadas/partida, **100% de passos** (o filtro de área descartava as de porta, que nascem na rampa) e foi corrigida na revisão. **O item é neutro (no máximo levemente pró-ataque) no bot × bot**: ferir sem matar não vale com a regeneração (o ferido recua e regenera até 70%); morrer menos não entra na condição de vitória; na versão 1 (gatilho por passos) a emboscada trocava caça por espera (patrulha andando 44,7% → 31,2%; 12,8% em emboscada; 92,5% com inimigo já conhecido: números da versão 1, não remedidos). Mortes no corredor (revisor, 400 partidas): abates de quem espera no corredor 0,25 (sem. 1) e 0,26 (sem. 1001) por partida; mortes 0,51 e 0,49 (`andando`+`entrando`+`recuando` `>espera-corredor`): perde os duelos ~2 para 1 (dado para os itens 4 e 3). Tempo (G4, medida do revisor, 100 partidas uma por vez): com o item 367/364 ms, sem 336/364 ms: 1,0–1,09× (máquina carregada, igual nos dois braços). **G5 segue pendência formal.**
+
+**Em aberto:** a emboscada não ajuda a defesa de modo mensurável; rever no item 3 junto com N/regeneração; as esperas de corredor não são usadas pela âncora nem pelo `responder` (decisão do plano).

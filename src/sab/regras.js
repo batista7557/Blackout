@@ -57,8 +57,14 @@ export const REGRAS = {
   agachar: { distSpot: 10, semContato: 3, distContato: 15 },
   // 2e: segundos somados ao custo da escada e do cadeado para os atacantes (rota silenciosa preferida). Desligado: ver cap. 13
   custoRuido: { ativo: false, escada: 6, cadeado: 6 },
-  espera: { troca: 40 },     // âncoras trocam de posição de espera a cada tanto
-    memoria: 10,               // quanto tempo uma informação sobre o inimigo vale
+  // Esperas: âncoras trocam de posição de sala a cada `troca` s. Item 5 (cap. 15): `corredores` liga as esperas em corredores
+  // com comprimento >= corredorMin (porCorredor / porAnel por área, separação mínima `separacao`, distância ideal aos portais
+  // `dIdeal`, folgas de portal diferentes para sala e corredor), que só as PATRULHAS usam (chanceCorredor ao escolher onde parar).
+  // `emboscadaAtiva`: patrulha livre que ouve/vê pista de porta/passos no anel segura `emboscada` s numa espera de corredor
+  // (gatilho: porta hackeada/cadeado; passos só com emboscadaPassos, desligado: ver cap. 15) (<= emboscadaDist m da pista, vigiando um portal a <= emboscadaPortal m dela, pista de até emboscadaIdade s).
+  espera: { troca: 40, corredores: true, corredorMin: 10, porCorredor: 2, porAnel: 3, folgaPortaSala: 3, folgaPortaCorredor: 1, separacao: 4, dIdeal: 9, chanceCorredor: 0.4,
+    emboscadaAtiva: true, emboscadaPassos: false, emboscada: 12, emboscadaDist: 15, emboscadaPortal: 8, emboscadaIdade: 4 },
+  memoria: 10,               // quanto tempo uma informação sobre o inimigo vale
 
   visao: { alcance: 60, fov: 120, perto: 3 },
 

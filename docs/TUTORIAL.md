@@ -659,6 +659,52 @@ A/B final (`passos.ativo` true × false):
 
 > **Lição:** guarde o *fato* (quem matou quem) onde a regra acontece e faça a interface apenas consultá-lo. Assim o mesmo número serve ao jogo, ao simulador e aos testes, e a parte que não dá para testar sem navegador fica pequena.
 
+## Capítulo 15 — Esperas em corredores e anel (emboscada)
+
+### O problema
+
+Desde o capítulo 9 os bots só "seguram um ângulo" em **salas**: `calcularEsperas` ignorava tudo que não fosse `tipo:'sala'`. A patrulha parava numa sala ou andava; os corredores (espN/W/E) e o **anel** externo, por onde entram três das quatro entradas, eram terra de ninguém. Resultado: o atacante que chega ao anel só encontra defensor em movimento ou já dentro da sala do spot. A ideia: **defensor que sabe que alguém está forçando uma porta no anel (a 1ª versão também disparava por passos; foi retirado do gatilho, ver adiante) vai esperar no corredor, de onde se vê o portal por onde o atacante vai sair.**
+
+### Modelagem
+
+1. **Extrair, não reescrever.** `calcularEsperas` virou um laço sobre as áreas; o miolo (grade de 0,75 m, nota, escolha) foi para `esperasDaArea(mapa, area, caixas, P)`. `P` leva o que muda entre sala e corredor: `alvos` (o que se quer ver), `folga(portal)`, `dIdeal`, `max`, `sep`. O ramo `sala` passa **exatamente os mesmos números de antes** (3 m, ideal 7, 6 posições, separação 2,5, spot com +4). O teste 5a compara as esperas de sala com um arquivo de referência gerado antes da mudança (a calibração das âncoras, cap. 9, depende delas) e continua passando bit a bit. Cada entrada ganhou `tipo:'sala'|'corredor'` (o simulador já separava `espera-corredor` na tabela de duelos desde o item 0; agora ela existe).
+2. **Quais áreas.** Corredor com comprimento ≥ `corredorMin` (10 m): espN, espW, espE e os quatro lados do anel. As passagens de 8 m (srvW, genE...) e espS1/espS2 (5 e 4 m) ficam de fora: curtas demais para "vigiar" algo.
+3. **Folga de portal diferente.** Numa sala, quem está a menos de 3 m da porta "dá de cara" com quem entra. Num corredor de 3 m de largura isso eliminaria os cantos do anel, justamente os melhores lugares. Então portais que ligam corredor a corredor têm folga 1 m; os que levam a sala/porta mantêm 3 m. Sem essa distinção o canto do anel some (risco 7 do plano).
+4. **O que se vê.** Alvos = portais da área **mais** os das áreas de corredor vizinhas (1 salto). Um canto do anel então vigia o corredor que continua depois da curva: sem isso, num corredor reto cada ponto olharia para um portal só. Nota: `nPortas×6 + min(encosto,4)×0,8 − |dMédia − 9|×0,3`; no máximo `porCorredor` 2 (espN/W/E) ou `porAnel` 3 por área, separadas por 4 m. Resultado (18 esperas): 2 em cada espN/W/E, 3 em cada lado do anel (cantos vigiam 5 a 9 portais).
+5. **Cache.** As esperas só dependem do mapa e de poucos números; `calcularEsperas` guarda o resultado num `WeakMap` por mapa (chave interna: os parâmetros). Antes cada `new Partida` recalculava tudo (testes de visão por candidata); agora a 2ª partida em diante só lê. Pré-requisito: as esperas nunca são alteradas (os bots guardam a referência em `a.espera`).
+6. **Bots.** *Patrulha:* ao decidir parar (45% das vezes), com `chanceCorredor` (0,4) escolhe uma área de corredor, senão de sala; as chaves de `p.esperas` são listadas **uma vez, em ordem fixa** (a das áreas do mapa), pois sortear em cima de `Object.keys` é uma bomba-relógio para o determinismo. O sorteio extra só acontece com `corredores` ligado, então com ele desligado a sequência do gerador é a de antes (confirmado: o A/B "desligado" repete as linhas de base do item 2 até a 3ª casa). *Emboscada:* patrulha livre (sem tarefa, alvo ou ação) com pista `'porta sendo hackeada'` ou `'cadeado sendo arrombado'` de até 4 s (a pista nasce na **rampa** de fora, `rampaS`/`rampaW`; não se testa a área, só as distâncias) procura a espera de corredor **mais próxima** da pista (< 15 m) cuja `vigia` contenha um portal a < 8 m dela, vai e segura 12 s (`a.emboscada`, `stats.emboscadas++`, `stats.emboscadasPor[motivo]`). A pista `'passos'` (item 2) também foi gatilho na 1ª versão e foi **retirada** (`espera.emboscadaPassos`, padrão false; ver abaixo). Um `responder`/`reparar` tira a patrulha da emboscada e solta a espera de corredor. Âncora, `responder` e vigia do atacante seguem só com esperas de sala (não mexi no que o capítulo 9 calibrou).
+7. **Chaves A/B.** `espera.corredores` (liga/desliga tudo: esperas, patrulha e emboscada), `espera.emboscadaAtiva` (só a emboscada) e `espera.chanceCorredor` (0 = só emboscada). Dá para decompor como no item 2.
+
+### O que a medição pegou
+
+Linha de base (`corredores=false`) reproduz os números do item 2 exatamente (54,5% e 51,25%): o determinismo sobreviveu à refatoração.
+
+**1ª versão (com gatilho de passos) — achado da revisão: as emboscadas eram 100% de passos.** Eu medira 5,9 emboscadas/partida e 55,8% em 2000 partidas e concluí que a emboscada era "usada". A revisão contou por motivo (400 partidas, sementes 1 e 1001): `{passos: 2354}` e `{passos: 2376}`, **zero** de porta ou cadeado. Dois bugs escondiam isso: (1) a pista de porta nasce em `rampaS`/`rampaW` (tipo `rampa`, onde o atacante ainda está do lado de fora), e eu só aceitava área `anel*` ou `porta` — o filtro descartava todas; (2) o teste 5c injetava a pista à mão em `portaoS`, onde um atacante real nunca fica, então passava sem provar nada. Além disso, a emboscada por passos só trocava caça por espera: em 92,5% dos casos o time já conhecia o inimigo havia ≤ 6 s (a patrulha o teria caçado de qualquer jeito), só 38% chegavam a ocupar a espera e 72% tinham contato no caminho.
+
+**Conserto:** (a) sem filtro de área, decidem só as distâncias (espera a < 15 m da pista, portal da `vigia` a < 8 m); (b) `'passos'` fora do gatilho (`espera.emboscadaPassos`, padrão false, para religar num A/B); (c) o teste 5c agora põe um **atacante real** no cadeado do portão S e deixa `#comecarAbrir` criar a pista; mede a chegada à espera (distância < 1 m), não só o sorteio; (d) `stats.emboscadasPor[motivo]` e linha no simulador; o 5d exige emboscadas de porta > 0 e nenhuma de passos; (e) esperas do cache congeladas (`Object.freeze`); o teste "âncora e responder só usam sala" olha a cada passo (e achou um defeito real: patrulha que virava `responder` mantinha a espera de corredor por até 0,5 s; `largarEmboscada` a solta ao atribuir a tarefa).
+
+Resultado após o conserto (gatilho só de porta/cadeado): ~2,1 emboscadas/partida (400 sem. 1: 517 de porta hackeada + 332 de cadeado; sem. 1001: 509 + 326; 2000 sem. 5001: 2602 + 1637). Duelos: `espera-corredor>recuando` 0,17–0,20 abates/partida, `>andando` 0,04–0,05, `>entrando` 0,02–0,03.
+
+| Amostra | Vitória atk (sem × com) | Mortes atk | Mortes def | Duração |
+| --- | --- | --- | --- | --- |
+| 400, semente 1 | 54,5% × 51,25% | 12,78 × 12,60 | 18,46 × 18,19 | 145,9 × 143,2 s |
+| 400, semente 1001 | 51,25% × 56,25% | 12,84 × 12,50 | 18,37 × 18,59 | 145,5 × 145,9 s |
+| 2000, semente 5001 | 52,35% × 54,15% | 12,80 × 12,53 | 18,37 × 18,35 | 145,3 × 144,9 s |
+
+(Versão 1, só para comparação: 54,0% / 57,5% / 55,8%.) As diferenças (−3,25, +5,0, +1,8 pontos) mudam de sinal entre sementes: **o item é neutro, no máximo levemente pró-ataque** no bot × bot; está dentro do ruído de 400 partidas (±2,5 pontos). Por que a esperança de ajudar a defesa não se cumpre (análise do revisor; não agi sobre isso, é do item 3): (1) **ferir sem matar não vale nada com a regeneração** — o atacante ferido recua e regenera até 70%; (2) **morrer menos não entra na condição de vitória** (os atacantes vencem sabotando, os defensores matando N); Na versão atual (~2,1 emboscadas de porta/partida) valem os pontos (1) e (2). O ponto de que a emboscada **troca caça por espera** (tempo da patrulha andando 44,7% → 31,2%, 12,8% em emboscada) foi **medido na versão 1 (gatilho por passos)**, assim como o "92,5% com inimigo já conhecido" acima; não foi remedido com o gatilho só de porta.
+
+**Mortes no corredor (dados do revisor, 400 partidas):** quem espera no corredor abate 0,25/partida (semente 1) e 0,26 (semente 1001); mas morre 0,51 e 0,49 (`andando>espera-corredor` + `entrando>espera-corredor` + `recuando>espera-corredor`): perde os duelos cerca de 2 para 1. Registrado como dado para os itens 4 (atacante que checa cantos) e 3 (rebalanceamento). O G5 segue pendência formal.
+
+> **Lição:** um contador agregado (">0 emboscadas") não prova que o gatilho que você escreveu é o que dispara; quebre por causa (`emboscadasPor[motivo]`) assim que a mecânica nasce. E um teste que *injeta* o evento à mão, em vez de provocá-lo pelo jogo, só prova que o código reage ao seu cenário, não ao jogo. Extrair uma função de um bloco calibrado exige, antes, um arquivo de referência do comportamento antigo (o 5a).
+
+### Detalhes que custaram tempo
+
+- Os arquivos do projeto são CRLF no Windows; um `replace` de texto com `\n` simplesmente não encontra o trecho. Normalize antes de editar por script.
+- `ehCorredor` para a folga: o portal 23 (anelS/portaoS) leva a uma *porta*, não a um corredor; usar "todas as áreas do portal são corredor" classifica certo sem lista à mão.
+- A pista do cadeado nasce **na rampa** (`rampaS`, y ≈ −8), no ponto do atacante ao começar a abrir, não em `portaoS` nem no anel (a 1ª versão deste capítulo dizia o contrário e estava errada).
+- `a.espera` é atribuída no instante da decisão, bem antes de o bot chegar: o teste 5c mede a chegada pela distância (< 1 m), senão "ocupou" daria 0,6 s.
+- Um `responder` só vale se o spot realmente foi sabotado (`progresso > 0`); sem isso a tarefa se cancela na decisão seguinte (o teste que cobre a troca precisou disso).
+- Tempo por partida: a máquina estava dividida com outras sessões e os ms oscilaram de ~100 a ~280 sem relação com a regra (60–100 partidas por medida); o acréscimo do item é só a leitura de um cache, ~1,0× (G4 atendido por construção, não por medida estável).
 
 ## Checklist de arquitetura (até aqui)
 
@@ -676,5 +722,6 @@ A/B final (`passos.ativo` true × false):
 - [x] Atacante recua e regenera (capítulo 12): reage por evento e volta pelo caminho; pendência: recalibrar N (atacantes em 60–65%).
 - [x] Passos são ruído, agachar e duto silencioso (capítulo 13): medir cada peça antes de calibrar; **o G5 segue pendência formal** (a queda de vitória vem do agachar lento dos bots, não dos passos).
 - [x] Placar (Tab) em módulo de dados puro, contadores no núcleo (capítulo 14).
+- [x] Esperas em corredores/anel e emboscada (capítulo 15): extração com arquivo de referência (5a), cache por mapa, chaves A/B; efeito em vitória dentro do ruído, G5 pendente.
 - [ ] Tablet do Operador.
 - [ ] Servidor de partida em rede.
